@@ -19,6 +19,8 @@ to finish with it on the Dejavu mod, for which it was first developed.
 You need a copy of the game you own; this repository contains no game files.
 Every feature is listed in [FEATURES.md](FEATURES.md).
 
+**Download:** [latest release](https://github.com/Ilufus/eid3d-public/releases/latest).
+
 ## Original game and mod support
 
 EID3D is a renderer replacement, not a rebuild: the original game and its
@@ -222,7 +224,9 @@ Direct3D 12 stays on Direct3D 11.
 See [System requirements and performance](#system-requirements-and-performance)
 for what your PC needs.
 
-Copy beside the game's `game.exe` (back up any `ddraw.dll` already there):
+Download the zip from the
+[latest release](https://github.com/Ilufus/eid3d-public/releases/latest), then
+copy beside the game's `game.exe` (back up any `ddraw.dll` already there):
 
 - `ddraw.dll`;
 - the 64-bit render host: `eid3d11_x64_host.exe`, its DLLs, the `D3D12`

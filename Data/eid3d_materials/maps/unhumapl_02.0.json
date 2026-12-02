@@ -1,0 +1,1 @@
+{"type": "metal", "status": "reviewed", "by": "material-response-with-hair reviewed regions, converted once; red sleeve bands added by Tools/material-armour-maps.py reviewed boxes (non-ir/am codes)", "codes": ["br", "ir", "st", "mt", "ad", "mr", "am", "sv", "gd"], "source": "unhumapl_02.0", "size": [512, 512], "boxes": "Tools/material-weapon-boxes.json"}

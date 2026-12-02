@@ -1,0 +1,1 @@
+{"type": "fur", "status": "generated", "by": "hair-fixes-test Tools/material-fur-maps.py: shared structure or colour of the item's fur codes, plus hand-reviewed regions", "codes": ["lh", "pt", "ub", "uq", "uw", "wh", "wo", "ww"], "source": "unhumapl_21.0", "size": [512, 512], "boxes": "Tools/material-weapon-boxes.json"}

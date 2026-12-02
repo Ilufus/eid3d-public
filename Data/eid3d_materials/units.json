@@ -1,0 +1,632 @@
+{
+ "comment": "EID3D11 material classes for fixed-texture units (S1 step 3). Key: the game texture name, lower case. Value: a class from classes.json, or {class, model, parts:{figure part name: class}, review}. model names the .mod whose listed parts take their own class by their UV footprint. review: an open question for the reviewer. skins: the class of a composed atlas base skin layer <model>skin_NN by model.",
+ "textures": {
+  "curse00": {
+   "class": "hide",
+   "model": "unmocu",
+   "parts": {
+    "l_wingbone1": "bone",
+    "l_wingbone2": "bone",
+    "l_wingbone3": "bone",
+    "l_wingbone4": "bone",
+    "l_wingbone5": "bone",
+    "l_wingbone6": "bone",
+    "l_wingbone7": "bone",
+    "l_wingbone8": "bone",
+    "l_wingbone9": "bone",
+    "l_wingbone10": "bone",
+    "r_wingbone1": "bone",
+    "r_wingbone2": "bone",
+    "r_wingbone3": "bone",
+    "r_wingbone4": "bone",
+    "r_wingbone5": "bone",
+    "r_wingbone6": "bone",
+    "r_wingbone7": "bone",
+    "r_wingbone8": "bone",
+    "r_wingbone9": "bone",
+    "r_wingbone10": "bone",
+    "ljaw": "bone"
+   },
+   "review": "flesh/bone mix; ljaw as bone is a guess"
+  },
+  "banshee00": {
+   "class": "silk",
+   "review": "robe could be wool; gold trim not separated; scythe shaft wood, blade dull metal (scenery_iron) by region map (user review 2026-11-21)"
+  },
+  "banshee01": {
+   "class": "silk",
+   "review": "robe could be wool; gold trim not separated; scythe shaft wood, blade dull metal (scenery_iron) by region map (user review 2026-11-21)"
+  },
+  "beholder00": "flesh_wet",
+  "beholder01": "flesh_wet",
+  "beholder02": "flesh_wet",
+  "cyclop00": {
+   "class": "skin_creature",
+   "review": "loincloth painted on the body (needs a region map); monster skin: rough and embossed (skin_creature); the human skin class (relief .25) read flat on this art"
+  },
+  "dragon00": "hide_dg",
+  "smdgold01": {"class": "hide_dg", "review": "Dejavu small dragon (unmodg; zone4): as dragon00 (Samolleg's units.json)"},
+  "smdgmale01": {"class": "hide_dg", "review": "Dejavu small dragon (unmodg; zone1, zone6): as dragon00 (Samolleg's units.json)"},
+  "smdgfem01": {"class": "hide_dg", "review": "Dejavu small dragon (unmodg; zone1, zone4): as dragon00 (Samolleg's units.json)"},
+  "dragon01": "hide_db",
+  "dragon02": "hide_dr",
+  "dragon03": "hide_db",
+  "driad00": {
+   "class": "wood",
+   "review": "leafy bark"
+  },
+  "driad00l": {
+   "class": "wood",
+   "review": "leafy bark"
+  },
+  "driad01": {
+   "class": "skin_creature",
+   "review": "blue skin; monster skin: rough and embossed (skin_creature); the human skin class (relief .25) read flat on this art"
+  },
+  "driad01l": {
+   "class": "skin_creature",
+   "review": "blue skin; monster skin: rough and embossed (skin_creature); the human skin class (relief .25) read flat on this art"
+  },
+  "driad02": {
+   "class": "skin_creature",
+   "review": "blue skin; monster skin: rough and embossed (skin_creature); the human skin class (relief .25) read flat on this art"
+  },
+  "driad02l": {
+   "class": "skin_creature",
+   "review": "blue skin; monster skin: rough and embossed (skin_creature); the human skin class (relief .25) read flat on this art"
+  },
+  "earth00": "granite",
+  "earth07": {"class": "jade", "review": "green earth elemental (unmoel0): malachite chunks, as jade armour"},
+  "earth10": {"class": "jade", "review": "green earth elemental (unmoel0; cz11k): malachite with snow patches; snow by region map (Tools/material-enemy-maps.py)"},
+  "earth01": {"class": "ice", "review": "ice elemental (unmoel2): ice"},
+  "earth02": {
+   "class": "stone_vein",
+   "review": "base lava elemental (unmoel1): all lava (stone_vein; classes carry no emission), the darkest crust obsidian (Tools/material-enemy-maps.py; user review 2026-11-21: it is lava, not obsidian)"
+  },
+  "mushroom01_1": {
+   "class": "hide",
+   "review": "rough organic; or dielectric"
+  },
+  "mushroom02_1": {
+   "class": "hide",
+   "review": "rough organic; or dielectric"
+  },
+  "goblin00": {
+   "class": "skin_creature",
+   "model": "unmogo",
+   "parts": {
+    "bag": "leather",
+    "sling": "leather"
+   },
+   "review": "gear painted on the body stays skin; monster skin: rough and embossed (skin_creature); the human skin class (relief .25) read flat on this art"
+  },
+  "goblin00l": {
+   "class": "skin_creature",
+   "model": "unmogo",
+   "parts": {
+    "bag": "leather",
+    "sling": "leather"
+   },
+   "review": "gear painted on the body stays skin; monster skin: rough and embossed (skin_creature); the human skin class (relief .25) read flat on this art"
+  },
+  "goblinrc": {
+   "class": "skin_creature",
+   "model": "unmogo",
+   "parts": {
+    "bag": "leather",
+    "sling": "leather"
+   },
+   "review": "gear painted on the body stays skin; monster skin: rough and embossed (skin_creature); the human skin class (relief .25) read flat on this art"
+  },
+  "golem00": {"class": "stone", "review": "sandstone golem (unmogo1) with painted red marks; axe blade and front spikes steel by region map (Tools/material-enemy-maps.py)"},
+  "golem01": {"class": "stone", "review": "sandstone golem (unmogo2) with painted red marks; spear heads steel by region map (Tools/material-enemy-maps.py)"},
+  "golem02": {"class": "crystal_cd", "review": "crystal golem (unmogo2; bz7g, zone20): clear facets diamond; blue crystal crystal_world, red facets gem, carved frame bands and skull plate stone (Tools/material-enemy-maps.py)"},
+  "golem03": {"class": "crystal_cd", "review": "crystal golem (unmogo1; bz7g, zone20): pale crystal frame diamond; blue crystal crystal_world, rubies gem, beaded band gold (Tools/material-enemy-maps.py)"},
+  "lizardman00": "hide_lizard",
+  "lizardman00_": "hide_lizard",
+  "lizardman01": "hide_lizard",
+  "lizardman02": "hide_lizard",
+  "lizardman03": "hide_lizard",
+  "mindflayer00": {
+   "class": "wool",
+   "model": "unmomi",
+   "parts": {
+    "vorotnik": "leather"
+   },
+   "review": "head, tentacles and face pieces flesh_wet by region map (Tools/material-enemy-maps.py); collar as leather is a guess"
+  },
+  "ogre00": {
+   "class": "skin_creature",
+   "review": "belts/armour painted on (needs a region map); monster skin: rough and embossed (skin_creature); the human skin class (relief .25) read flat on this art"
+  },
+  "ogre01": {
+   "class": "skin_creature",
+   "review": "belts/armour painted on (needs a region map); monster skin: rough and embossed (skin_creature); the human skin class (relief .25) read flat on this art"
+  },
+  "ogre02": {
+   "class": "skin_creature",
+   "review": "belts/armour painted on (needs a region map); monster skin: rough and embossed (skin_creature); the human skin class (relief .25) read flat on this art"
+  },
+  "ogre03": {
+   "class": "skin_creature",
+   "review": "belts/armour painted on (needs a region map); monster skin: rough and embossed (skin_creature); the human skin class (relief .25) read flat on this art"
+  },
+  "ogre04": {
+   "class": "skin_creature",
+   "review": "belts/armour painted on (needs a region map); monster skin: rough and embossed (skin_creature); the human skin class (relief .25) read flat on this art"
+  },
+  "shadow00": {
+   "class": "dielectric",
+   "review": "near-black shade; no clear material"
+  },
+  "smgreensnake00": "scales",
+  "smgreensnake01": "scales",
+  "spider00": "chitin",
+  "spider01": "chitin",
+  "succubus00": {
+   "class": "skin_creature",
+   "review": "monster skin: rough and embossed (skin_creature); the human skin class (relief .25) read flat on this art",
+   "model": "unmosu",
+   "parts": {
+    "r_pereponka": "hide",
+    "r_pereponka01": "hide",
+    "r_wing1": "hide",
+    "r_wing2": "hide",
+    "r_wing3": "hide",
+    "r_wing4": "hide",
+    "r_wing5": "hide",
+    "r_wing6": "hide",
+    "r_wing07": "hide",
+    "r_wing08": "hide",
+    "r_wing09": "hide",
+    "r_wing10": "hide",
+    "r_wing11": "hide",
+    "r_wing12": "hide"
+   }
+  },
+  "succubus01": {
+   "class": "skin_creature",
+   "review": "monster skin: rough and embossed (skin_creature); the human skin class (relief .25) read flat on this art",
+   "model": "unmosu",
+   "parts": {
+    "r_pereponka": "hide",
+    "r_pereponka01": "hide",
+    "r_wing1": "hide",
+    "r_wing2": "hide",
+    "r_wing3": "hide",
+    "r_wing4": "hide",
+    "r_wing5": "hide",
+    "r_wing6": "hide",
+    "r_wing07": "hide",
+    "r_wing08": "hide",
+    "r_wing09": "hide",
+    "r_wing10": "hide",
+    "r_wing11": "hide",
+    "r_wing12": "hide"
+   }
+  },
+  "succubus02": {
+   "class": "skin_creature",
+   "review": "monster skin: rough and embossed (skin_creature); the human skin class (relief .25) read flat on this art",
+   "model": "unmosu",
+   "parts": {
+    "r_pereponka": "hide",
+    "r_pereponka01": "hide",
+    "r_wing1": "hide",
+    "r_wing2": "hide",
+    "r_wing3": "hide",
+    "r_wing4": "hide",
+    "r_wing5": "hide",
+    "r_wing6": "hide",
+    "r_wing07": "hide",
+    "r_wing08": "hide",
+    "r_wing09": "hide",
+    "r_wing10": "hide",
+    "r_wing11": "hide",
+    "r_wing12": "hide"
+   }
+  },
+  "toad00": "flesh_wet",
+  "turtleblue": {
+   "class": "scales",
+   "model": "unanwitu",
+   "parts": {
+    "bsh": "chitin",
+    "jaw.tusk.l": "bone",
+    "jaw.tusk.r": "bone",
+    "lhclaw1": "bone",
+    "lhclaw2": "bone",
+    "lhclaw3": "bone",
+    "rhclaw1": "bone",
+    "rhclaw2": "bone",
+    "rhclaw3": "bone",
+    "llclaw1": "bone",
+    "llclaw2": "bone",
+    "llclaw3": "bone",
+    "rlclaw1": "bone",
+    "rlclaw2": "bone",
+    "rlclaw3": "bone"
+   },
+   "review": "shell armour parts beyond bsh not yet listed"
+  },
+  "turtlebrown": {
+   "class": "scales",
+   "model": "unanwitu",
+   "parts": {
+    "bsh": "chitin",
+    "jaw.tusk.l": "bone",
+    "jaw.tusk.r": "bone",
+    "lhclaw1": "bone",
+    "lhclaw2": "bone",
+    "lhclaw3": "bone",
+    "rhclaw1": "bone",
+    "rhclaw2": "bone",
+    "rhclaw3": "bone",
+    "llclaw1": "bone",
+    "llclaw2": "bone",
+    "llclaw3": "bone",
+    "rlclaw1": "bone",
+    "rlclaw2": "bone",
+    "rlclaw3": "bone"
+   },
+   "review": "shell armour parts beyond bsh not yet listed"
+  },
+  "turtlegreen": {
+   "class": "scales",
+   "model": "unanwitu",
+   "parts": {
+    "bsh": "chitin",
+    "jaw.tusk.l": "bone",
+    "jaw.tusk.r": "bone",
+    "lhclaw1": "bone",
+    "lhclaw2": "bone",
+    "lhclaw3": "bone",
+    "rhclaw1": "bone",
+    "rhclaw2": "bone",
+    "rhclaw3": "bone",
+    "llclaw1": "bone",
+    "llclaw2": "bone",
+    "llclaw3": "bone",
+    "rlclaw1": "bone",
+    "rlclaw2": "bone",
+    "rlclaw3": "bone"
+   },
+   "review": "shell armour parts beyond bsh not yet listed"
+  },
+  "unicorn00": {
+   "class": "hide",
+   "model": "unmoun",
+   "parts": {"tl1": "tail_hair", "tl2": "tail_hair", "tl3": "tail_hair", "tl4": "tail_hair", "tl5": "tail_hair"},
+   "review": "no fur (user 2026-11-21: the coat made the body noisy, mane strands looked spiky; unmoun is not a furry model). Region map: the zebra's mane strip as mane and the horn island as horn (surface classes); the tail parts are tail_hair"
+  },
+  "unicorn01": {
+   "class": "hide",
+   "model": "unmoun",
+   "parts": {"tl1": "tail_hair", "tl2": "tail_hair", "tl3": "tail_hair", "tl4": "tail_hair", "tl5": "tail_hair"},
+   "review": "no fur (user 2026-11-21: the coat made the body noisy, mane strands looked spiky; unmoun is not a furry model). Region map: the zebra's mane strip as mane and the horn island as horn (surface classes); the tail parts are tail_hair"
+  },
+  "willowisp00": {
+   "class": "crystal",
+   "review": "energy wisp; arguably no surface"
+  },
+  "zombiemale00": {
+   "class": "skin_creature",
+   "review": "rags painted on (needs a region map); monster skin: rough and embossed (skin_creature); the human skin class (relief .25) read flat on this art"
+  },
+  "zombiefemale00": {
+   "class": "skin_creature",
+   "review": "rags painted on (needs a region map); monster skin: rough and embossed (skin_creature); the human skin class (relief .25) read flat on this art"
+  },
+  "vurdalak_00.x4": {
+   "class": "skin_creature",
+   "review": "rags painted on (needs a region map); monster skin: rough and embossed (skin_creature); the human skin class (relief .25) read flat on this art"
+  },
+  "vurdalak_01.x4": {
+   "class": "skin_creature",
+   "review": "rags painted on (needs a region map); monster skin: rough and embossed (skin_creature); the human skin class (relief .25) read flat on this art"
+  },
+  "vurdalak_02.x4": {
+   "class": "skin_creature",
+   "review": "rags painted on (needs a region map); monster skin: rough and embossed (skin_creature); the human skin class (relief .25) read flat on this art"
+  },
+  "vurdalak_03.x4": {
+   "class": "skin_creature",
+   "review": "rags painted on (needs a region map); monster skin: rough and embossed (skin_creature); the human skin class (relief .25) read flat on this art"
+  },
+  "rick": {
+   "class": "wool",
+   "review": "robe wool; crown, gem frame and upper arm bands gold, staff head and crown gem crystal_world (Tools/material-enemy-maps.py; user review 2026-11-21)"
+  },
+  "mainmenu00": "stone",
+  "mainmenu00labels": {
+   "class": "stone",
+   "review": "main-menu label overlay of mainmenu00; class taken from it, texture not reviewed"
+  },
+  "djwbody": "stone",
+  "djwcrack": "stone",
+  "djwbreak": "stone",
+  "djwblade": "crystal",
+  "skeleton00": "bone",
+  "skeleton01": "bone",
+  "bat00": {
+   "class": "fur_coat",
+   "model": "unanwiba",
+   "parts": {
+    "wings": "hide"
+   }
+  },
+  "bat01": {
+   "class": "fur_coat",
+   "model": "unanwiba",
+   "parts": {
+    "wings": "hide"
+   }
+  },
+  "bat02": {
+   "class": "fur_coat",
+   "model": "unanwiba",
+   "parts": {
+    "wings": "hide"
+   }
+  },
+  "samboarsow01": {"class": "fur_coat", "model": "unanwibo", "parts": {}, "review": "Dejavu boar sow (unanwibo; zone1): fur coat (Samolleg's units.json)"},
+  "samboaryoung01": {"class": "fur_coat", "model": "unanwibo", "parts": {}, "review": "Dejavu young boar (unanwibo; zone1): fur coat (Samolleg's units.json)"},
+  "boar00": {
+   "class": "fur_coat",
+   "model": "unanwibo",
+   "parts": {
+    "chelust": "bone"
+   },
+   "review": "chelust (jaw/tusk part) as bone is a guess"
+  },
+  "boar000": {
+   "class": "fur_coat",
+   "model": "unanwibo",
+   "parts": {
+    "chelust": "bone"
+   },
+   "review": "Dejavu boar texture (logged unlisted, 57c4b625 run): boar00's classes; model assumed unanwibo"
+  },
+  "boar01": {
+   "class": "fur_coat",
+   "model": "unanwibo",
+   "parts": {
+    "chelust": "bone"
+   },
+   "review": "chelust (jaw/tusk part) as bone is a guess"
+  },
+  "cow00": "hide",
+  "deer00": {
+   "class": "hide",
+   "model": "unanwide",
+   "parts": {
+    "chelust": "bone"
+   },
+   "review": "chelust as bone is a guess"
+  },
+  "deer01": {
+   "class": "hide",
+   "model": "unanwide",
+   "parts": {
+    "chelust": "bone"
+   },
+   "review": "chelust as bone is a guess"
+  },
+  "deer02": {
+   "class": "hide",
+   "model": "unanwide",
+   "parts": {
+    "chelust": "bone"
+   },
+   "review": "Dejavu deer texture (unlisted until 2026-11-08: no material profile, so no bare test and fur on the antlers): deer00's classes and model"
+  },
+  "deer03": {
+   "class": "hide",
+   "model": "unanwide",
+   "parts": {
+    "chelust": "bone"
+   },
+   "review": "Dejavu deer texture (unlisted until 2026-11-08: no material profile, so no bare test and fur on the antlers): deer00's classes and model"
+  },
+  "gazel00": {
+   "class": "hide",
+   "model": "unanwide",
+   "parts": {
+    "chelust": "bone"
+   },
+   "review": "chelust as bone is a guess"
+  },
+  "dog00": "fur_coat",
+  "dog01": "fur_coat",
+  "hare00": "fur_coat",
+  "hare01": "fur_coat",
+  "hyena00": "fur_coat",
+  "jaguar00": "fur_coat",
+  "jaguar01": "fur_coat",
+  "rat00": "fur_coat",
+  "tiger00": "fur_coat",
+  "tiger01": "fur_coat",
+  "wolf00": "fur_coat",
+  "wolf01": "fur_coat",
+  "wolf02": "fur_coat",
+  "wolf03": "fur_coat",
+  "wolfleader01": "fur_coat",
+  "warg": "fur_coat",
+  "horse00": {
+   "class": "hide",
+   "review": "mane not separated"
+  },
+  "horse01": {
+   "class": "hide",
+   "review": "mane not separated"
+  },
+  "zebra00": {
+   "class": "hide_sleek",
+   "review": "mane strip by region map (Tools/material-unit-boxes.json): the neck crest's UV edge, measured on unanhoho; the horse keeps hide and its coat"
+  },
+  "pig00": "skin",
+  "crab00": "chitin",
+  "crab01": "chitin",
+  "crab02": "chitin",
+  "mudcrab01": "chitin",
+  "mudcrab02": "chitin",
+  "sandmantis01": "chitin",
+  "mantis01": {"class": "chitin", "review": "Dejavu mantis art (samtexture.res): no race or map names it yet; as sandmantis01"},
+  "skdobone01": "bone",
+  "bhorbone05": "bone",
+  "troll00": {"class": "hide_troll_skin", "review": "smoothly painted art: relief 2 (classes.json hide_troll_skin)"},
+  "troll01": {"class": "hide_troll_skin", "review": "smoothly painted art: relief 2 (classes.json hide_troll_skin)"},
+  "troll02": {"class": "hide_troll_skin", "review": "smoothly painted art: relief 2 (classes.json hide_troll_skin)"},
+  "troll03": {"class": "hide_troll_skin", "review": "smoothly painted art: relief 2 (classes.json hide_troll_skin)"},
+  "goblingr": {"class": "skin_creature", "model": "unmogo", "parts": {"bag": "leather", "sling": "leather"}, "review": "Dejavu goblin variant: as goblin00; monster skin: rough and embossed (skin_creature); the human skin class (relief .25) read flat on this art"},
+  "goblinob": {"class": "skin_creature", "model": "unmogo", "parts": {"bag": "leather", "sling": "leather"}, "review": "Dejavu goblin variant: as goblin00; monster skin: rough and embossed (skin_creature); the human skin class (relief .25) read flat on this art"},
+  "goblinsl": {"class": "skin_creature", "model": "unmogo", "parts": {"bag": "leather", "sling": "leather"}, "review": "Dejavu goblin variant: as goblin00; monster skin: rough and embossed (skin_creature); the human skin class (relief .25) read flat on this art"},
+  "goblinsha00": {"class": "skin_creature", "model": "unmogo", "parts": {"bag": "leather", "sling": "leather"}, "review": "Dejavu goblin variant: as goblin00; monster skin: rough and embossed (skin_creature); the human skin class (relief .25) read flat on this art"},
+  "goblinsha01": {"class": "skin_creature", "model": "unmogo", "parts": {"bag": "leather", "sling": "leather"}, "review": "Dejavu goblin variant: as goblin00; monster skin: rough and embossed (skin_creature); the human skin class (relief .25) read flat on this art"},
+  "goblinsha02": {"class": "skin_creature", "model": "unmogo", "parts": {"bag": "leather", "sling": "leather"}, "review": "Dejavu goblin variant: as goblin00; monster skin: rough and embossed (skin_creature); the human skin class (relief .25) read flat on this art"},
+  "goblinsha03": {"class": "skin_creature", "model": "unmogo", "parts": {"bag": "leather", "sling": "leather"}, "review": "Dejavu goblin variant: as goblin00; monster skin: rough and embossed (skin_creature); the human skin class (relief .25) read flat on this art"},
+  "lizardbfrc01": {"class": "hide_lizard", "review": "Dejavu lizardman variant: as lizardman00; loincloth hide, belts and necklace leather, skull mask bone, feathers dielectric, trident shaft wood, trident head the stone its name code says (gr granite, ob obsidian, rc stone, sl silicon) by region map (Tools/material-enemy-maps.py; user review 2026-11-21)"},
+  "lizardbfsl01": {"class": "hide_lizard", "review": "Dejavu lizardman variant: as lizardman00; loincloth hide, belts and necklace leather, skull mask bone, feathers dielectric, trident shaft wood, trident head the stone its name code says (gr granite, ob obsidian, rc stone, sl silicon) by region map (Tools/material-enemy-maps.py; user review 2026-11-21)"},
+  "lizardbigr01": {"class": "hide_lizard", "review": "Dejavu lizardman variant: as lizardman00; loincloth hide, belts and necklace leather, skull mask bone, feathers dielectric, trident shaft wood, trident head the stone its name code says (gr granite, ob obsidian, rc stone, sl silicon) by region map (Tools/material-enemy-maps.py; user review 2026-11-21)"},
+  "lizardbisl01": {"class": "hide_lizard", "review": "Dejavu lizardman variant: as lizardman00; loincloth hide, belts and necklace leather, skull mask bone, feathers dielectric, trident shaft wood, trident head the stone its name code says (gr granite, ob obsidian, rc stone, sl silicon) by region map (Tools/material-enemy-maps.py; user review 2026-11-21)"},
+  "lizardbssl01": {"class": "hide_lizard", "review": "Dejavu lizardman variant: as lizardman00; loincloth hide, belts and necklace leather, skull mask bone, feathers dielectric, trident shaft wood, trident head the stone its name code says (gr granite, ob obsidian, rc stone, sl silicon) by region map (Tools/material-enemy-maps.py; user review 2026-11-21)"},
+  "lizardbvsl01": {"class": "hide_lizard", "review": "Dejavu lizardman variant: as lizardman00; loincloth hide, belts and necklace leather, skull mask bone, feathers dielectric, trident shaft wood, trident head the stone its name code says (gr granite, ob obsidian, rc stone, sl silicon) by region map (Tools/material-enemy-maps.py; user review 2026-11-21)"},
+  "lizardgfrc00": {"class": "hide_lizard", "review": "Dejavu lizardman variant: as lizardman00; loincloth hide, belts and necklace leather, skull mask bone, feathers dielectric, trident shaft wood, trident head the stone its name code says (gr granite, ob obsidian, rc stone, sl silicon) by region map (Tools/material-enemy-maps.py; user review 2026-11-21)"},
+  "lizardgfsl00": {"class": "hide_lizard", "review": "Dejavu lizardman variant: as lizardman00; loincloth hide, belts and necklace leather, skull mask bone, feathers dielectric, trident shaft wood, trident head the stone its name code says (gr granite, ob obsidian, rc stone, sl silicon) by region map (Tools/material-enemy-maps.py; user review 2026-11-21)"},
+  "lizardgigr00": {"class": "hide_lizard", "review": "Dejavu lizardman variant: as lizardman00; loincloth hide, belts and necklace leather, skull mask bone, feathers dielectric, trident shaft wood, trident head the stone its name code says (gr granite, ob obsidian, rc stone, sl silicon) by region map (Tools/material-enemy-maps.py; user review 2026-11-21)"},
+  "lizardgirc00": {"class": "hide_lizard", "review": "Dejavu lizardman variant: as lizardman00; loincloth hide, belts and necklace leather, skull mask bone, feathers dielectric, trident shaft wood, trident head the stone its name code says (gr granite, ob obsidian, rc stone, sl silicon) by region map (Tools/material-enemy-maps.py; user review 2026-11-21)"},
+  "lizardgisl00": {"class": "hide_lizard", "review": "Dejavu lizardman variant: as lizardman00; loincloth hide, belts and necklace leather, skull mask bone, feathers dielectric, trident shaft wood, trident head the stone its name code says (gr granite, ob obsidian, rc stone, sl silicon) by region map (Tools/material-enemy-maps.py; user review 2026-11-21)"},
+  "lizardgsgr00": {"class": "hide_lizard", "review": "Dejavu lizardman variant: as lizardman00; loincloth hide, belts and necklace leather, skull mask bone, feathers dielectric, trident shaft wood, trident head the stone its name code says (gr granite, ob obsidian, rc stone, sl silicon) by region map (Tools/material-enemy-maps.py; user review 2026-11-21)"},
+  "lizardgsrc00": {"class": "hide_lizard", "review": "Dejavu lizardman variant: as lizardman00; loincloth hide, belts and necklace leather, skull mask bone, feathers dielectric, trident shaft wood, trident head the stone its name code says (gr granite, ob obsidian, rc stone, sl silicon) by region map (Tools/material-enemy-maps.py; user review 2026-11-21)"},
+  "lizardgvob01": {"class": "hide_lizard", "review": "Dejavu lizardman variant: as lizardman00; loincloth hide, belts and necklace leather, skull mask bone, feathers dielectric, trident shaft wood, trident head the stone its name code says (gr granite, ob obsidian, rc stone, sl silicon) by region map (Tools/material-enemy-maps.py; user review 2026-11-21)"},
+  "lizardkfgr02": {"class": "hide_lizard", "review": "Dejavu lizardman variant: as lizardman00; loincloth hide, belts and necklace leather, skull mask bone, feathers dielectric, trident shaft wood, trident head the stone its name code says (gr granite, ob obsidian, rc stone, sl silicon) by region map (Tools/material-enemy-maps.py; user review 2026-11-21)"},
+  "lizardkfrc02": {"class": "hide_lizard", "review": "Dejavu lizardman variant: as lizardman00; loincloth hide, belts and necklace leather, skull mask bone, feathers dielectric, trident shaft wood, trident head the stone its name code says (gr granite, ob obsidian, rc stone, sl silicon) by region map (Tools/material-enemy-maps.py; user review 2026-11-21)"},
+  "lizardkfsl02": {"class": "hide_lizard", "review": "Dejavu lizardman variant: as lizardman00; loincloth hide, belts and necklace leather, skull mask bone, feathers dielectric, trident shaft wood, trident head the stone its name code says (gr granite, ob obsidian, rc stone, sl silicon) by region map (Tools/material-enemy-maps.py; user review 2026-11-21)"},
+  "lizardkisl02": {"class": "hide_lizard", "review": "Dejavu lizardman variant: as lizardman00; loincloth hide, belts and necklace leather, skull mask bone, feathers dielectric, trident shaft wood, trident head the stone its name code says (gr granite, ob obsidian, rc stone, sl silicon) by region map (Tools/material-enemy-maps.py; user review 2026-11-21)"},
+  "lizardkvsl02": {"class": "hide_lizard", "review": "Dejavu lizardman variant: as lizardman00; loincloth hide, belts and necklace leather, skull mask bone, feathers dielectric, trident shaft wood, trident head the stone its name code says (gr granite, ob obsidian, rc stone, sl silicon) by region map (Tools/material-enemy-maps.py; user review 2026-11-21)"},
+  "lizfforest01": {"class": "hide_lizard", "review": "Dejavu lizardman variant: as lizardman00"},
+  "lizfforest02": {"class": "hide_lizard", "review": "Dejavu lizardman variant: as lizardman00"},
+  "lizfforest03": {"class": "hide_lizard", "review": "Dejavu lizardman variant: as lizardman00"},
+  "lizfforest04": {"class": "hide_lizard", "review": "Dejavu lizardman variant: as lizardman00"},
+  "lizfmatron01": {"class": "hide_lizard", "review": "Dejavu lizardman variant: as lizardman00"},
+  "lizfharp01": {"class": "hide", "review": "Dejavu tiled fur and hide swatches (lizf set)"},
+  "lizfharp02": {"class": "hide", "review": "Dejavu tiled fur and hide swatches (lizf set)"},
+  "lizfharp03": {"class": "hide", "review": "Dejavu tiled fur and hide swatches (lizf set)"},
+  "ogreblack01": {"class": "skin_creature", "review": "Dejavu ogre variant: as ogre00 (belts and armour painted on, needs a region map); monster skin: rough and embossed (skin_creature); the human skin class (relief .25) read flat on this art"},
+  "ogreblack02": {"class": "skin_creature", "review": "Dejavu ogre variant: as ogre00 (belts and armour painted on, needs a region map); monster skin: rough and embossed (skin_creature); the human skin class (relief .25) read flat on this art"},
+  "ogrezombie01": {"class": "skin_creature", "review": "Dejavu ogre variant: as ogre00 (belts and armour painted on, needs a region map); monster skin: rough and embossed (skin_creature); the human skin class (relief .25) read flat on this art"},
+  "ogifem02": {"class": "skin_creature", "review": "Dejavu ogre variant: as ogre00 (belts and armour painted on, needs a region map); monster skin: rough and embossed (skin_creature); the human skin class (relief .25) read flat on this art"},
+  "ogifem04": {"class": "skin_creature", "review": "Dejavu ogre variant: as ogre00 (belts and armour painted on, needs a region map); monster skin: rough and embossed (skin_creature); the human skin class (relief .25) read flat on this art"},
+  "ogipuv02": {"class": "skin_creature", "review": "Dejavu ogre variant: as ogre00 (belts and armour painted on, needs a region map); monster skin: rough and embossed (skin_creature); the human skin class (relief .25) read flat on this art"},
+  "ogipuv03": {"class": "skin_creature", "review": "Dejavu ogre variant: as ogre00 (belts and armour painted on, needs a region map); monster skin: rough and embossed (skin_creature); the human skin class (relief .25) read flat on this art"},
+  "ogiplt02": {"class": "hide", "review": "Dejavu ogre atlas of bone plates, fur and wood (needs a region map)"},
+  "ogiplt04": {"class": "hide", "review": "Dejavu ogre atlas of bone plates, fur and wood (needs a region map)"},
+  "og2hslad": {"class": "dielectric", "review": "Dejavu ogre two-hand blade, lilac blade and blue haft: metal or crystal not separated (needs a region map)"},
+  "club2": {"class": "bone", "review": "Dejavu bone club"},
+  "club6": {"class": "bone", "review": "Dejavu bone club"},
+  "daxe3": {"class": "wood", "review": "Dejavu monster weapon: as pike (head not separated)"},
+  "pike1": {"class": "wood", "review": "Dejavu monster weapon: as pike (head not separated)"},
+  "pike2": {"class": "wood", "review": "Dejavu monster weapon: as pike (head not separated)"},
+  "pike3": {"class": "wood", "review": "Dejavu monster weapon: as pike (head not separated)"},
+  "golem05": {"class": "crystal_ar", "review": "Dejavu purple golem (unmogo2; bz7g): astral rock as the ar armour, molten veins and spirals stone_vein (Tools/material-enemy-maps.py)"},
+  "rghblade": {"class": "crystal", "review": "ruby final golem blade: crystal as djwblade; pale stone chips stone, brass trim bronze (Tools/material-enemy-maps.py)"},
+  "rghbody": {"class": "stone", "review": "ruby final golem (djwarden, hard): the djw tile atlas in red; ruby facets crystal_world, the red crystal tile and the red gems in the tile panel crystal_world, brass trim bronze (Tools/material-enemy-maps.py; user review 2026-11-21: crystally)"},
+  "rghbreak": {"class": "stone", "review": "ruby final golem (djwarden, hard): the djw tile atlas in red; ruby facets crystal, brass trim bronze (Tools/material-enemy-maps.py), as djw"},
+  "rghcrack": {"class": "stone", "review": "ruby final golem (djwarden, hard): the djw tile atlas in red; ruby facets crystal, brass trim bronze (Tools/material-enemy-maps.py), as djw"},
+  "rghparts": {"class": "stone", "review": "ruby guard and resonator (rghguard, rghobelisk): olive stone tiles; red crystal tile crystal_world (Tools/material-enemy-maps.py; user review 2026-11-21: crystally)"},
+  "succubus04": {"class": "skin_creature", "model": "unmosu", "parts": {"r_pereponka": "hide", "r_pereponka01": "hide", "r_wing1": "hide", "r_wing2": "hide", "r_wing3": "hide", "r_wing4": "hide", "r_wing5": "hide", "r_wing6": "hide", "r_wing07": "hide", "r_wing08": "hide", "r_wing09": "hide", "r_wing10": "hide", "r_wing11": "hide", "r_wing12": "hide"}, "review": "Dejavu succubus variant: as succubus00; monster skin: rough and embossed (skin_creature); the human skin class (relief .25) read flat on this art"},
+  "toad01": {"class": "flesh_wet", "review": "Dejavu toad variant: as toad00"},
+  "unmoel1": {"class": "silicon", "review": "earth elemental (zone6, zone10, zone5_1): mottled red and white flint, as silicon armour"},
+  "unmoel2": {"class": "granite", "review": "earth elemental (zone9; ice elemental model on cz11k/zone11/12): cracked ochre stone, as granite armour"},
+  "unmoel4": {"class": "jade", "review": "earth elemental (zone16): turquoise malachite, as jade armour"},
+  "unmoel6": {"class": "crystal_ar", "review": "elemental (zone16): purple crystal stone, as the purple astral rock armour"},
+  "golem04": {"class": "crystal_ar", "review": "Dejavu purple golem art (no map uses it yet): as golem05 (Tools/material-enemy-maps.py)"},
+  "unmoel0": {"class": "granite", "review": "earth elemental (zone5_1, zone10, zone16): grey cracked stone, as granite armour"},
+  "unmoel3": {"class": "obsidian", "review": "elemental art (no map uses it yet): black sparkling volcanic glass, as obsidian armour"},
+  "unmoel5": {"class": "jade", "review": "elemental art (no map uses it yet): green malachite, as jade armour"},
+  "unmoel7": {"class": "jade", "review": "ice elemental and troll on the elemental model (zone11, zone12): malachite with snow; snow by region map (Tools/material-enemy-maps.py)"},
+  "unmoel8": {"class": "obsidian", "review": "lava elemental (zone10, zone16): dark crust obsidian; glowing lava stone_vein (Tools/material-enemy-maps.py)"},
+  "unmoel9": {"class": "snow", "review": "elemental (zone12): snow with green crystals; crystals jade (Tools/material-enemy-maps.py)"},
+  "unmoel10": {"class": "ice", "review": "ice elemental (zone11, zone12): cracked ice slabs"},
+  "unmoel11": {"class": "snow", "review": "elemental (zone11): snow with black rocks; rocks obsidian (Tools/material-enemy-maps.py)"},
+  "club3": {
+   "class": "bone",
+   "review": "seen in game; other monster weapons are added as they show up"
+  },
+  "pike": {
+   "class": "wood",
+   "review": "iron head not separated"
+  },
+  "lizardbfgr01": {"class": "hide_lizard", "review": "Dejavu lizardman variant: as lizardman00; loincloth hide, belts and necklace leather, skull mask bone, feathers dielectric, trident shaft wood, trident head the stone its name code says (gr granite, ob obsidian, rc stone, sl silicon) by region map (Tools/material-enemy-maps.py; user review 2026-11-21)"},
+  "lizardbfob01": {"class": "hide_lizard", "review": "Dejavu lizardman variant: as lizardman00; loincloth hide, belts and necklace leather, skull mask bone, feathers dielectric, trident shaft wood, trident head the stone its name code says (gr granite, ob obsidian, rc stone, sl silicon) by region map (Tools/material-enemy-maps.py; user review 2026-11-21)"},
+  "lizardbiob01": {"class": "hide_lizard", "review": "Dejavu lizardman variant: as lizardman00; loincloth hide, belts and necklace leather, skull mask bone, feathers dielectric, trident shaft wood, trident head the stone its name code says (gr granite, ob obsidian, rc stone, sl silicon) by region map (Tools/material-enemy-maps.py; user review 2026-11-21)"},
+  "lizardbirc01": {"class": "hide_lizard", "review": "Dejavu lizardman variant: as lizardman00; loincloth hide, belts and necklace leather, skull mask bone, feathers dielectric, trident shaft wood, trident head the stone its name code says (gr granite, ob obsidian, rc stone, sl silicon) by region map (Tools/material-enemy-maps.py; user review 2026-11-21)"},
+  "lizardbsgr01": {"class": "hide_lizard", "review": "Dejavu lizardman variant: as lizardman00; loincloth hide, belts and necklace leather, skull mask bone, feathers dielectric, trident shaft wood, trident head the stone its name code says (gr granite, ob obsidian, rc stone, sl silicon) by region map (Tools/material-enemy-maps.py; user review 2026-11-21)"},
+  "lizardbsob01": {"class": "hide_lizard", "review": "Dejavu lizardman variant: as lizardman00; loincloth hide, belts and necklace leather, skull mask bone, feathers dielectric, trident shaft wood, trident head the stone its name code says (gr granite, ob obsidian, rc stone, sl silicon) by region map (Tools/material-enemy-maps.py; user review 2026-11-21)"},
+  "lizardbvob01": {"class": "hide_lizard", "review": "Dejavu lizardman variant: as lizardman00; loincloth hide, belts and necklace leather, skull mask bone, feathers dielectric, trident shaft wood, trident head the stone its name code says (gr granite, ob obsidian, rc stone, sl silicon) by region map (Tools/material-enemy-maps.py; user review 2026-11-21)"},
+  "lizardgfgr00": {"class": "hide_lizard", "review": "Dejavu lizardman variant: as lizardman00; loincloth hide, belts and necklace leather, skull mask bone, feathers dielectric, trident shaft wood, trident head the stone its name code says (gr granite, ob obsidian, rc stone, sl silicon) by region map (Tools/material-enemy-maps.py; user review 2026-11-21)"},
+  "lizardgfob00": {"class": "hide_lizard", "review": "Dejavu lizardman variant: as lizardman00; loincloth hide, belts and necklace leather, skull mask bone, feathers dielectric, trident shaft wood, trident head the stone its name code says (gr granite, ob obsidian, rc stone, sl silicon) by region map (Tools/material-enemy-maps.py; user review 2026-11-21)"},
+  "lizardgiob00": {"class": "hide_lizard", "review": "Dejavu lizardman variant: as lizardman00; loincloth hide, belts and necklace leather, skull mask bone, feathers dielectric, trident shaft wood, trident head the stone its name code says (gr granite, ob obsidian, rc stone, sl silicon) by region map (Tools/material-enemy-maps.py; user review 2026-11-21)"},
+  "lizardgssl00": {"class": "hide_lizard", "review": "Dejavu lizardman variant: as lizardman00; loincloth hide, belts and necklace leather, skull mask bone, feathers dielectric, trident shaft wood, trident head the stone its name code says (gr granite, ob obsidian, rc stone, sl silicon) by region map (Tools/material-enemy-maps.py; user review 2026-11-21)"},
+  "lizardgvob00": {"class": "hide_lizard", "review": "Dejavu lizardman variant: as lizardman00; loincloth hide, belts and necklace leather, skull mask bone, feathers dielectric, trident shaft wood, trident head the stone its name code says (gr granite, ob obsidian, rc stone, sl silicon) by region map (Tools/material-enemy-maps.py; user review 2026-11-21)"},
+  "lizardkfob02": {"class": "hide_lizard", "review": "Dejavu lizardman variant: as lizardman00; loincloth hide, belts and necklace leather, skull mask bone, feathers dielectric, trident shaft wood, trident head the stone its name code says (gr granite, ob obsidian, rc stone, sl silicon) by region map (Tools/material-enemy-maps.py; user review 2026-11-21)"},
+  "lizardkiob02": {"class": "hide_lizard", "review": "Dejavu lizardman variant: as lizardman00; loincloth hide, belts and necklace leather, skull mask bone, feathers dielectric, trident shaft wood, trident head the stone its name code says (gr granite, ob obsidian, rc stone, sl silicon) by region map (Tools/material-enemy-maps.py; user review 2026-11-21)"},
+  "lizardkvob02": {"class": "hide_lizard", "review": "Dejavu lizardman variant: as lizardman00; loincloth hide, belts and necklace leather, skull mask bone, feathers dielectric, trident shaft wood, trident head the stone its name code says (gr granite, ob obsidian, rc stone, sl silicon) by region map (Tools/material-enemy-maps.py; user review 2026-11-21)"},
+  "lizfjades01": {"class": "hide_lizard", "review": "Dejavu lizardwoman variant: as lizfforest01"},
+  "lizfjades02": {"class": "hide_lizard", "review": "Dejavu lizardwoman variant: as lizfforest01"},
+  "lizfjades03": {"class": "hide_lizard", "review": "Dejavu lizardwoman variant: as lizfforest01"},
+  "lizfjades04": {"class": "hide_lizard", "review": "Dejavu lizardwoman variant: as lizfforest01"},
+  "lizflmat01": {"class": "hide_lizard", "review": "Dejavu lizardwoman variant: as lizfforest01"},
+  "lizfjav01": {"class": "hide", "review": "Dejavu tiled fur, hide and leather swatches (lizf set): as lizfharp01"},
+  "lizfjavold01": {"class": "hide", "review": "Dejavu tiled fur, hide and leather swatches (lizf set): as lizfharp01"},
+  "octopus00": {"class": "silk", "model": "unmomi", "parts": {"vorotnik": "leather"}, "review": "Dejavu mind flayer robes: satin, so silk; head, tentacles and face pieces flesh_wet by region map (Tools/material-enemy-maps.py); parts as mindflayer00"},
+  "octopus01": {"class": "silk", "model": "unmomi", "parts": {"vorotnik": "leather"}, "review": "Dejavu mind flayer robes: satin, so silk; head, tentacles and face pieces flesh_wet by region map (Tools/material-enemy-maps.py); parts as mindflayer00"},
+  "octopus02": {"class": "silk", "model": "unmomi", "parts": {"vorotnik": "leather"}, "review": "Dejavu mind flayer robes: satin, so silk; head, tentacles and face pieces flesh_wet by region map (Tools/material-enemy-maps.py); parts as mindflayer00"},
+  "octopus03": {"class": "silk", "model": "unmomi", "parts": {"vorotnik": "leather"}, "review": "Dejavu mind flayer robes: satin, so silk; head, tentacles and face pieces flesh_wet by region map (Tools/material-enemy-maps.py); parts as mindflayer00"},
+  "octopus04": {"class": "silk", "model": "unmomi", "parts": {"vorotnik": "leather"}, "review": "Dejavu mind flayer robes: satin, so silk; head, tentacles and face pieces flesh_wet by region map (Tools/material-enemy-maps.py); parts as mindflayer00"},
+  "octopus05": {"class": "silk", "model": "unmomi", "parts": {"vorotnik": "leather"}, "review": "Dejavu mind flayer robes: satin, so silk; head, tentacles and face pieces flesh_wet by region map (Tools/material-enemy-maps.py); parts as mindflayer00"},
+  "curse01": {"class": "hide", "model": "unmocu", "parts": {"l_wingbone1": "bone", "l_wingbone2": "bone", "l_wingbone3": "bone", "l_wingbone4": "bone", "l_wingbone5": "bone", "l_wingbone6": "bone", "l_wingbone7": "bone", "l_wingbone8": "bone", "l_wingbone9": "bone", "l_wingbone10": "bone", "r_wingbone1": "bone", "r_wingbone2": "bone", "r_wingbone3": "bone", "r_wingbone4": "bone", "r_wingbone5": "bone", "r_wingbone6": "bone", "r_wingbone7": "bone", "r_wingbone8": "bone", "r_wingbone9": "bone", "r_wingbone10": "bone", "ljaw": "bone"}, "review": "Dejavu curse variant: as curse00"},
+  "succubus03": {"class": "skin_creature", "model": "unmosu", "parts": {"r_pereponka": "hide", "r_pereponka01": "hide", "r_wing1": "hide", "r_wing2": "hide", "r_wing3": "hide", "r_wing4": "hide", "r_wing5": "hide", "r_wing6": "hide", "r_wing07": "hide", "r_wing08": "hide", "r_wing09": "hide", "r_wing10": "hide", "r_wing11": "hide", "r_wing12": "hide"}, "review": "Dejavu succubus variant: as succubus00"},
+  "succubus05": {"class": "skin_creature", "model": "unmosu", "parts": {"r_pereponka": "hide", "r_pereponka01": "hide", "r_wing1": "hide", "r_wing2": "hide", "r_wing3": "hide", "r_wing4": "hide", "r_wing5": "hide", "r_wing6": "hide", "r_wing07": "hide", "r_wing08": "hide", "r_wing09": "hide", "r_wing10": "hide", "r_wing11": "hide", "r_wing12": "hide"}, "review": "Dejavu succubus variant: as succubus00"},
+  "succubus06": {"class": "skin_creature", "model": "unmosu", "parts": {"r_pereponka": "hide", "r_pereponka01": "hide", "r_wing1": "hide", "r_wing2": "hide", "r_wing3": "hide", "r_wing4": "hide", "r_wing5": "hide", "r_wing6": "hide", "r_wing07": "hide", "r_wing08": "hide", "r_wing09": "hide", "r_wing10": "hide", "r_wing11": "hide", "r_wing12": "hide"}, "review": "Dejavu succubus variant: as succubus00"},
+  "ogifem01": {"class": "skin_creature", "review": "Dejavu ogre variant: as ogifem02"},
+  "ogifem03": {"class": "skin_creature", "review": "Dejavu ogre variant: as ogifem02"},
+  "ogipbrute01": {"class": "skin_creature", "review": "Dejavu ogre variant: as ogifem02"},
+  "ogipchief01": {"class": "skin_creature", "review": "Dejavu ogre variant: as ogifem02"},
+  "ogipuv01": {"class": "skin_creature", "review": "Dejavu ogre variant: as ogifem02"},
+  "ogipuv04": {"class": "skin_creature", "review": "Dejavu ogre variant: as ogifem02"},
+  "ogiplt03": {"class": "hide", "review": "Dejavu ogre atlas of bone plates, fur and wood: as ogiplt02 (needs a region map)"},
+  "ogresnow01": {"class": "skin_creature", "review": "Dejavu snow ogre: skin as ogre00; fur and mail painted on (needs a region map)"},
+  "ogresnow02": {"class": "skin_creature", "review": "Dejavu snow ogre: skin as ogre00; fur and mail painted on (needs a region map)"},
+  "banshee02": {"class": "silk", "review": "Dejavu banshee variant: as banshee00; scythe shaft wood, blade dull metal (scenery_iron) by region map (user review 2026-11-21)"},
+  "beholder03": {"class": "flesh_wet", "review": "Dejavu beholder variant: as beholder00"},
+  "beholder00_x4": {"class": "flesh_wet", "review": "HD beholder00: as beholder00"},
+  "crab03": {"class": "chitin", "review": "Dejavu crab variant: as crab00"},
+  "mudcrab03": {"class": "chitin", "review": "Dejavu mud crab variant: as mudcrab01"},
+  "fox1": {"class": "fur_coat", "review": "Dejavu fox: fur coat (fur.h unmofo, about 3 cm); face, ears and legs short (hide_sleek), eye, mouth, teeth, nose and claws bare by region map; a spawned fox wears fox1 or fox2 (engine_bridge) (Tools/material-enemy-maps.py; user review 2026-11-21)"},
+  "fox2": {"class": "fur_coat", "review": "Dejavu fox: fur coat (fur.h unmofo, about 3 cm); face, ears and legs short (hide_sleek), eye, mouth, teeth, nose and claws bare by region map; a spawned fox wears fox1 or fox2 (engine_bridge) (Tools/material-enemy-maps.py; user review 2026-11-21)"},
+  "fungus1": {"class": "hide", "review": "fungus (unmomu1/2): rough organic as mushroom01_1"},
+  "fungus2": {"class": "hide", "review": "fungus (unmomu1/2): rough organic as mushroom01_1"},
+  "fungus3": {"class": "hide", "review": "fungus (unmomu1/2): rough organic as mushroom01_1"},
+  "fungus4": {"class": "hide", "review": "fungus (unmomu1/2): rough organic as mushroom01_1"},
+  "fungus5": {"class": "hide", "review": "fungus (unmomu1/2): rough organic as mushroom01_1"},
+  "fungus6": {"class": "hide", "review": "fungus (unmomu1/2): rough organic as mushroom01_1"},
+  "mushroom01_2": {"class": "hide", "review": "fungus (unmomu1/2): rough organic as mushroom01_1"},
+  "mushroom02_2": {"class": "hide", "review": "fungus (unmomu1/2): rough organic as mushroom01_1"},
+  "club1": {"class": "bone", "review": "Dejavu bone club: as club2"},
+  "club4": {"class": "bone", "review": "Dejavu bone club: as club2"},
+  "club5": {"class": "bone", "review": "Dejavu bone club: as club2"},
+  "club7": {"class": "bone", "review": "Dejavu bone club: as club2"},
+  "daxe1": {"class": "wood", "review": "Dejavu monster weapon: as daxe3"},
+  "daxe2": {"class": "wood", "review": "Dejavu monster weapon: as daxe3"},
+  "daxe4": {"class": "wood", "review": "Dejavu monster weapon: as daxe3"},
+  "goblinaxebag00": {"class": "leather", "review": "goblin bag (secondary texture): leather"},
+  "goblinslingbag00": {"class": "leather", "review": "goblin bag (secondary texture): leather"},
+  "goblinswordbag00": {"class": "leather", "review": "goblin bag (secondary texture): leather"},
+  "driad02lalt3": {"class": "skin_creature", "review": "Dejavu dryad variant: as driad02l; the unique steel helmet steel, its leaves and band gold, by region map (Tools/material-enemy-maps.py; user review 2026-11-21)"},
+  "skeletonarmored2sw": {"class": "metal", "review": "armoured skeleton sword: lilac blade, bone grip not separated"}
+ },
+ "skins": {
+  "unhusk": "bone"
+ }
+}

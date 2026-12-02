@@ -1,0 +1,1 @@
+{"codes": ["bl", "bo", "le", "lo", "ls", "lt"], "status": "generated", "by": "Tools/material-weapon-maps.py: texels identical across the codes are not the item material (labels only)", "source": "unhumasd_12.*.0.x2", "boxes": "Tools/material-weapon-boxes.json"}

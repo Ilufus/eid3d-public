@@ -1,0 +1,10 @@
+/build/
+/external/
+*.obj
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.dll
+*.exe
+*.log

@@ -1,0 +1,1 @@
+{"type": "metal", "codes": ["ad"], "status": "generated", "by": "Tools/material-armour-constancy.py: texels painted alike in every metal code are leather (brown) or cloth; texels the mithril or meteorite code paints like steel, bronze or iron are leather or cloth in every recoloured code (labels only)", "merged": "unhumapl_03.ad.0@1024x1024"}

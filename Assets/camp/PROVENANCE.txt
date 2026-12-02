@@ -1,0 +1,24 @@
+Camp interface art (Source/camp_art.rc). All three images were made for this
+project with an image generation tool. The game's own camp and equipment
+atlases were used only as style and colour references; no game icon or other
+game asset is included in them. Text and controls are drawn by the interface,
+not baked into the art.
+
+stone-bronze-frame.png
+Made 2026-10-08. A panel frame: centre and exterior transparent.
+SHA-256: A561AC8F2FAB7B8631C63A99CA5EA0D9D824414FEAC74F8F0AF48F41DDF657A6
+1536x1024 PNG with straight alpha.
+
+ui-art-atlas-v4.png
+Made 2026-10-08. Only the blank button and divider tiles are used; the other
+tiles are unused.
+SHA-256: C9301A8CDC25FFB1C1BA6F0F60EE12833EB0BCC33A3C1FE1831D06EA6CB15A0D
+1536x1024 PNG with straight alpha.
+Button slice x=[527,559,959,991], y=[219,251,346,378].
+Divider source x1036,y265,w468,h91.
+
+hammer-anvil-empty.png
+Made 2026-10-09. A hammer-and-anvil emblem shown at 80x80 in the empty
+constructor card.
+SHA-256: 8270FC32798EB00FBF4A9BAED8432C6599025E6B1EDDF4AF152EF42E54E7FA2C
+1254x1254 RGBA PNG with straight alpha.

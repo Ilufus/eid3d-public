@@ -1,0 +1,1 @@
+{"codes": ["ad", "br", "ir", "mr", "mt", "st"], "status": "generated", "by": "Tools/material-weapon-maps.py: texels brown in most of the metal codes are not the item material (labels only)", "source": "unhumaax_04.*.0", "boxes": "Tools/material-weapon-boxes.json"}

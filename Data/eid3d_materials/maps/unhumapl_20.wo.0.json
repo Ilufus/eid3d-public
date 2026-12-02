@@ -1,0 +1,1 @@
+{"type": "fur", "status": "generated", "by": "hair-fixes-test Tools/material-fur-maps.py: shared structure or colour of the item's fur codes, plus hand-reviewed regions; chest plate (atlas x<.2, y>.6) bone/cloth -> steel_fitting (tester 2026-11-05, reviewed)", "codes": ["wo"], "source": "unhumapl_20.wo.0", "size": [512, 512], "boxes": "Tools/material-weapon-boxes.json"}

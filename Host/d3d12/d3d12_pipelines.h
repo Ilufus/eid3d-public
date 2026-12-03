@@ -71,6 +71,9 @@ public:
     }
     std::uint32_t loaded() const noexcept { return loaded_; }
     std::uint32_t created() const noexcept { return created_; }
+    // One log line: library loads, library misses, creates and the wait for
+    // the library lock (loads run one at a time), with the slowest of each.
+    std::string timing() const;
 
 private:
     struct Entry {
@@ -88,6 +91,16 @@ private:
     void work();
     void build(Entry& entry);
     void publish_startup_progress();  // mutex_ held
+    struct Timing {
+        std::uint32_t count = 0;
+        double total = 0.0, slowest = 0.0;
+        std::wstring slowest_name;
+        void add(double milliseconds, const std::wstring& name) {
+            ++count;
+            total += milliseconds;
+            if (milliseconds > slowest) { slowest = milliseconds; slowest_name = name; }
+        }
+    };
 
     ID3D12Device* device_ = nullptr;
     ComPtr<ID3D12Device1> device1_;
@@ -106,6 +119,8 @@ private:
     std::atomic<std::uint64_t>* startup_progress_ = nullptr;
     bool stop_ = false, dirty_ = false;
     std::atomic<std::uint32_t> loaded_{0}, created_{0};
+    mutable std::mutex timing_mutex_;
+    Timing load_timing_, miss_timing_, create_timing_, lock_timing_;  // timing_mutex_
     std::vector<std::thread> workers_;
 };
 

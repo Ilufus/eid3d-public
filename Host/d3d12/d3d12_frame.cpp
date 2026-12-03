@@ -816,6 +816,7 @@ public:
                              "%zu staging blocks",
                              count, milliseconds, core_.views().transient_capacity(), core_.views().persistent_capacity(),
                              core_.views().persistent_used(), core_.staging().blocks());
+            remote::host_log("d3d12: session end: pipeline timing: %s", pipelines_.timing().c_str());
             remote::host_log("d3d12: session end: %u pipelines were first requested in play, not warmed at start (named above)", unwarmed_);
             remote::host_log("d3d12: session end: %u variant pipelines requested beside the drawn ones (dry-frame and no-contact twins)", twin_requests_);
             remote::host_log("d3d12: session end: fire burn twins: %u pipelines requested ahead, %u draws by their original (twin unavailable)",
@@ -994,6 +995,7 @@ public:
                          "%u from the recorded lists (%u shipped), %u records dropped: program gone or unused for %u starts)",
                          pipelines_.loaded() + pipelines_.created(), double(end.QuadPart - warm_begin_.QuadPart) * 1000.0 / double(frequency.QuadPart),
                          warm_workers_, pipelines_.loaded(), pipelines_.created(), warm_recorded_, warm_shipped_, warm_dropped_, kRecordIdleStarts);
+        remote::host_log("d3d12: pipeline timing at start: %s", pipelines_.timing().c_str());
         save_pipelines("at start");
         remote::host_log("d3d12: presenting %ux%u in the host child window", presenter_.width(), presenter_.height());
         return false;

@@ -1399,8 +1399,11 @@ HRESULT Renderer::render_pending_blits(){
 
  std::vector<ID3D11ShaderResourceView*> views;
  std::vector<std::uint32_t> text_atlas_pixels;
- try{views.reserve(pending_blits_.size());}catch(const std::bad_alloc&){return E_OUTOFMEMORY;}
+ std::vector<std::uint8_t> stale;
+ try{views.reserve(pending_blits_.size());stale.assign(pending_blits_.size(),0);}catch(const std::bad_alloc&){return E_OUTOFMEMORY;}
+ std::size_t at=0;
  for(auto& pending:pending_blits_){
+  const std::size_t quad=at++;
   // A presentation fill precedes its picture. Upload only the picture;
   // its pending quad retains the resource even after source retirement.
   if(pending.presentation_fill){views.push_back(nullptr);continue;}
@@ -1415,7 +1418,7 @@ HRESULT Renderer::render_pending_blits(){
    }
    auto& cached=pending.source_destroyed?transient:overlay_textures_[pending.cache_key];
    // A partial refresh requires the texture measured at queue time.
-   if(pending.partial&&(!cached.texture||!cached.srv||cached.width!=pending.width||cached.height!=pending.height||cached.surface_id!=surface_id||cached.generation<pending.base_generation||cached.generation>pending.generation))return E_UNEXPECTED;
+   if(pending.partial&&(!cached.texture||!cached.srv||cached.width!=pending.width||cached.height!=pending.height||cached.surface_id!=surface_id||cached.generation<pending.base_generation||cached.generation>pending.generation)){stale[quad]=1;views.push_back(nullptr);continue;}
    if(!cached.texture||!cached.srv||cached.surface_id!=surface_id||cached.width!=pending.width||cached.height!=pending.height){
     cached={};cached.surface_id=surface_id;cached.width=pending.width;cached.height=pending.height;
     D3D11_TEXTURE2D_DESC td{};td.Width=pending.width;td.Height=pending.height;td.MipLevels=td.ArraySize=td.SampleDesc.Count=1;td.Format=DXGI_FORMAT_B8G8R8A8_UNORM;td.Usage=D3D11_USAGE_DEFAULT;td.BindFlags=D3D11_BIND_SHADER_RESOURCE;
@@ -1448,6 +1451,7 @@ HRESULT Renderer::render_pending_blits(){
   if(!view)return E_FAIL;
   views.push_back(view);
  }
+ drop_stale_ui_quads(views,stale);
  // present_image inserts the two quads together. Resolve their shared
  // uploaded view after all uploads, including destroyed-source transients.
  for(std::size_t index=0;index<pending_blits_.size();++index){
@@ -1537,6 +1541,43 @@ HRESULT Renderer::render_pending_blits(){
 }
 
 
+// A partial refresh whose base this cache does not hold (the game's overlay
+// mirror decided it against an upload this cache never kept) is dropped for
+// this flush, with the presentation fill queued just before it, and the
+// mirror restarts, so the game sends the whole texture next. Failing the
+// flush instead left the quad queued: every later flush failed on it and the
+// interface stayed black (eid3d-public#1). views holds one entry per quad.
+template<class View>
+void Renderer::drop_stale_ui_quads(std::vector<View>& views,std::vector<std::uint8_t>& stale) noexcept{
+ bool any=false;
+ for(std::size_t index=0;index<stale.size();++index){
+  if(!stale[index]||pending_blits_[index].presentation_fill)continue;
+  any=true;
+  if(index>0&&pending_blits_[index-1].presentation_fill)stale[index-1]=1;
+  static std::uint64_t reported=0;const auto count=++reported;
+  if(count<=8||!(count&(count-1))){
+   const auto& p=pending_blits_[index];
+   const auto found=overlay_textures_.find(p.cache_key);
+   const bool held=found!=overlay_textures_.end()&&(d3d12_?bool(found->second.d3d12):bool(found->second.texture));
+   char detail[256];
+   std::snprintf(detail,sizeof(detail),"source=%llu %ux%u base=%llu new=%llu cache=%s%llu retired=%d count=%llu (not drawn this flush; the game resends it whole)",
+    static_cast<unsigned long long>(p.source_id),p.width,p.height,static_cast<unsigned long long>(p.base_generation),
+    static_cast<unsigned long long>(p.generation),held?"":"missing ",held?static_cast<unsigned long long>(found->second.generation):0ull,
+    p.source_destroyed?1:0,static_cast<unsigned long long>(count));
+   bridge_report_event("ui_quad_stale",detail);
+  }
+ }
+ if(!any)return;
+ std::size_t write=0;
+ for(std::size_t index=0;index<stale.size();++index){
+  if(stale[index])continue;
+  if(write!=index){pending_blits_[write]=std::move(pending_blits_[index]);views[write]=views[index];}
+  ++write;
+ }
+ pending_blits_.resize(write);views.resize(write);
+ overlay_mirror_reset_.store(true,std::memory_order_release);
+}
+
 // x64 host, renderer_backend=d3d12: render_pending_blits' upload and draw
 // half on the D3D12 executor, from the same filtered quads. CPU quads keep
 // their overlay cache entries (the D3D12 texture in OverlayTexture::d3d12);
@@ -1544,8 +1585,11 @@ HRESULT Renderer::render_pending_blits(){
 HRESULT Renderer::render_pending_blits_d3d12(){
  std::vector<const D3D12Texture*> views;
  std::vector<std::uint32_t> text_atlas_pixels;
- try{views.reserve(pending_blits_.size());}catch(const std::bad_alloc&){return E_OUTOFMEMORY;}
+ std::vector<std::uint8_t> stale;
+ try{views.reserve(pending_blits_.size());stale.assign(pending_blits_.size(),0);}catch(const std::bad_alloc&){return E_OUTOFMEMORY;}
+ std::size_t at=0;
  for(auto& pending:pending_blits_){
+  const std::size_t quad=at++;
   if(pending.presentation_fill){views.push_back(nullptr);continue;}
   const D3D12Texture* view=pending.d3d12.get();
   if(!pending.gpu){
@@ -1557,7 +1601,7 @@ HRESULT Renderer::render_pending_blits_d3d12(){
     transient.width=pending.width;transient.height=pending.height;
    }
    auto& cached=pending.source_destroyed?transient:overlay_textures_[pending.cache_key];
-   if(pending.partial&&(!cached.d3d12||cached.width!=pending.width||cached.height!=pending.height||cached.surface_id!=surface_id||cached.generation<pending.base_generation||cached.generation>pending.generation))return E_UNEXPECTED;
+   if(pending.partial&&(!cached.d3d12||cached.width!=pending.width||cached.height!=pending.height||cached.surface_id!=surface_id||cached.generation<pending.base_generation||cached.generation>pending.generation)){stale[quad]=1;views.push_back(nullptr);continue;}
    if(!cached.d3d12||cached.surface_id!=surface_id||cached.width!=pending.width||cached.height!=pending.height){
     cached={};cached.surface_id=surface_id;cached.width=pending.width;cached.height=pending.height;
     const HRESULT hr=d3d12_->create_texture(pending.width,pending.height,DXGI_FORMAT_B8G8R8A8_UNORM,cached.d3d12);
@@ -1586,6 +1630,7 @@ HRESULT Renderer::render_pending_blits_d3d12(){
   if(!view)return E_FAIL;
   views.push_back(view);
  }
+ drop_stale_ui_quads(views,stale);
  for(std::size_t index=0;index<pending_blits_.size();++index){
   if(!pending_blits_[index].presentation_fill)continue;
   if(index+1>=views.size()||pending_blits_[index+1].presentation_fill||!views[index+1])return E_UNEXPECTED;

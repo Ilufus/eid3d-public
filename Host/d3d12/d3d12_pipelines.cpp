@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <cstring>
 #include <vector>
 #include <fstream>
@@ -187,6 +188,15 @@ void Pipelines::build(Entry& entry) {
         QueryPerformanceCounter(&end);
         entry.milliseconds = double(end.QuadPart - begin.QuadPart) * 1000.0 / double(frequency.QuadPart);
     };
+    const auto now = [&] {
+        LARGE_INTEGER t{};
+        QueryPerformanceCounter(&t);
+        return double(t.QuadPart) * 1000.0 / double(frequency.QuadPart);
+    };
+    const auto record = [&](Timing& timing, double milliseconds) {
+        std::lock_guard<std::mutex> lock(timing_mutex_);
+        timing.add(milliseconds, entry.name);
+    };
     ComPtr<ID3D12PipelineState> pipeline;
     HRESULT hr;
     // a pair whose signatures do not link is refused before the
@@ -200,9 +210,13 @@ void Pipelines::build(Entry& entry) {
         }
     }
     {
+        const double waiting = now();
         std::lock_guard<std::mutex> lock(library_mutex_);
+        const double loading = now();
         hr = entry.compute ? library_->LoadComputePipeline(entry.name.c_str(), &entry.compute_desc, IID_PPV_ARGS(&pipeline))
                            : library_->LoadGraphicsPipeline(entry.name.c_str(), &entry.graphics, IID_PPV_ARGS(&pipeline));
+        record(lock_timing_, loading - waiting);
+        record(SUCCEEDED(hr) ? load_timing_ : miss_timing_, now() - loading);
         if (SUCCEEDED(hr)) {
             entry.pipeline = pipeline;
             entry.stored = true;  // save() lists it from here on
@@ -215,8 +229,10 @@ void Pipelines::build(Entry& entry) {
         return;
     }
     // E_INVALIDARG: not in the library, or stored with another description.
+    const double creating = now();
     hr = entry.compute ? device_->CreateComputePipelineState(&entry.compute_desc, IID_PPV_ARGS(&pipeline))
                        : device_->CreateGraphicsPipelineState(&entry.graphics, IID_PPV_ARGS(&pipeline));
+    record(create_timing_, now() - creating);
     if (FAILED(hr)) {
         char name[160];
         WideCharToMultiByte(CP_UTF8, 0, entry.name.c_str(), -1, name, sizeof(name), nullptr, nullptr);
@@ -234,6 +250,23 @@ void Pipelines::build(Entry& entry) {
     (void)library_->StorePipeline(entry.name.c_str(), pipeline.Get());
     entry.stored = true;
     dirty_ = true;
+}
+
+std::string Pipelines::timing() const {
+    const auto narrow = [](const std::wstring& name) {
+        char text[96]{};
+        WideCharToMultiByte(CP_UTF8, 0, name.c_str(), -1, text, sizeof(text) - 1, nullptr, nullptr);
+        return std::string(text);
+    };
+    std::lock_guard<std::mutex> lock(timing_mutex_);
+    char text[768];
+    std::snprintf(text, sizeof(text),
+                  "library file %zu KB; loaded %u in %.1f ms (slowest %.1f ms: %s); not in it %u, %.1f ms asking; "
+                  "%.1f ms waiting for the library lock (loads run one at a time); created %u in %.1f ms (slowest %.1f ms: %s)",
+                  library_bytes_.size() / 1024, load_timing_.count, load_timing_.total, load_timing_.slowest,
+                  narrow(load_timing_.slowest_name).c_str(), miss_timing_.count, miss_timing_.total, lock_timing_.total,
+                  create_timing_.count, create_timing_.total, create_timing_.slowest, narrow(create_timing_.slowest_name).c_str());
+    return text;
 }
 
 double Pipelines::milliseconds(std::uint32_t id) const {

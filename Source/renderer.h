@@ -6490,6 +6490,7 @@ private:
     HRESULT ensure_host_d3d12(HWND window, UINT width, UINT height);
     HRESULT present_frame_d3d12(const ScenePresentInputs* inputs);
     HRESULT render_pending_blits_d3d12();
+    template<class View> void drop_stale_ui_quads(std::vector<View>& views,std::vector<std::uint8_t>& stale) noexcept;
     HRESULT upload_d3d12(SurfaceImage& image, SurfaceUploadResult* result);
     // D3D11 GenerateMips of a B8G8R8A8_UNORM texture, on the CPU: `level`
     // (tight width x height texels) becomes level 0, each further level the

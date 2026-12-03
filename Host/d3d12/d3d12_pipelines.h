@@ -12,6 +12,7 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -72,7 +73,8 @@ public:
     std::uint32_t loaded() const noexcept { return loaded_; }
     std::uint32_t created() const noexcept { return created_; }
     // One log line: library loads, library misses, creates and the wait for
-    // the library lock (loads run one at a time), with the slowest of each.
+    // the library lock (held alone only by a save's snapshot), with the
+    // slowest of each.
     std::string timing() const;
 
 private:
@@ -84,7 +86,7 @@ private:
         ComPtr<ID3D12PipelineState> pipeline;
         std::string error;
         bool done = false;
-        bool stored = false;  // in library_ (loaded from it or stored into it); library_mutex_
+        bool stored = false;  // in library_ (loaded from it or stored into it); its builder sets it under library_mutex_
         double milliseconds = 0.0;
     };
     std::uint32_t enqueue(std::unique_ptr<Entry> entry);
@@ -109,7 +111,12 @@ private:
     std::vector<char> library_bytes_;  // the library reads from this for its lifetime: declared first, freed last
     ComPtr<ID3D12PipelineLibrary> library_;
     std::wstring path_;
-    std::mutex library_mutex_;
+    // Loads and stores share it: the library synchronises itself, except two
+    // loads of one pipeline at once, and each entry is built by one thread
+    // only (eid3d-public#1: a cold AMD driver compiles inside every load,
+    // 180-300 ms, and one load at a time held start-up at 78-84 s). save()
+    // takes it alone for its snapshot.
+    std::shared_mutex library_mutex_;
     std::mutex save_mutex_;  // one save at a time (start, the save thread, exit)
     mutable std::mutex mutex_;
     std::condition_variable work_ready_, work_done_;
@@ -117,7 +124,8 @@ private:
     std::deque<std::uint32_t> queue_;
     std::uint32_t outstanding_ = 0;
     std::atomic<std::uint64_t>* startup_progress_ = nullptr;
-    bool stop_ = false, dirty_ = false;
+    bool stop_ = false;
+    std::atomic<bool> dirty_{false};  // set by builders under the shared library lock
     std::atomic<std::uint32_t> loaded_{0}, created_{0};
     mutable std::mutex timing_mutex_;
     Timing load_timing_, miss_timing_, create_timing_, lock_timing_;  // timing_mutex_

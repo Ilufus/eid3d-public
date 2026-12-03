@@ -224,14 +224,30 @@ Direct3D 12 stays on Direct3D 11.
 See [System requirements and performance](#system-requirements-and-performance)
 for what your PC needs.
 
-Download the zip from the
-[latest release](https://github.com/Ilufus/eid3d-public/releases/latest), then
-copy beside the game's `game.exe` (back up any `ddraw.dll` already there):
+1. Download the zip from the
+   [latest release](https://github.com/Ilufus/eid3d-public/releases/latest).
+2. Find the folder that holds the game's `game.exe`. In the standard
+   installation (GOG among them) that is the game's main folder; some mod
+   builds (Dejavu among them) keep `game.exe` in an `Engine` folder inside it.
+3. Copy everything from the zip into that folder (back up any `ddraw.dll`
+   already there):
+   - `ddraw.dll`;
+   - the 64-bit render host: `eid3d11_x64_host.exe`, its DLLs, the `D3D12`
+     folder and the licence texts;
+   - the folders `eid3d11_shader_cache`, `eid3d_materials` and
+     `eid3d_hosted`, directly next to `game.exe` (when updating, delete the
+     old folders first).
+4. Full-size textures (recommended, once): the game loads every texture at
+   half size (a 512×512 texture as 256×256) unless its own `TextureQuality`
+   setting is 0, and no menu in the game changes it. Close the game, then run
+   this line once in a Command Prompt (it changes only that setting):
 
-- `ddraw.dll`;
-- the 64-bit render host: `eid3d11_x64_host.exe`, its DLLs, the `D3D12`
-  folder and the licence texts;
-- the folders `Data\eid3d_materials` and `Data\eid3d_hosted`.
+   ```
+   reg add "HKCU\Software\Nival Interactive\EvilIslands\General Settings" /v TextureQuality /t REG_DWORD /d 0 /f
+   ```
+
+   Lost in Astral keeps its settings under its own name: there use
+   `EITESTTEST2` in place of `EvilIslands`.
 
 Start the game and press F10 for the settings. The first start suggests a
 preset for your graphics card and explains the main choices. To build it

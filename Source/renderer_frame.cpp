@@ -1626,9 +1626,25 @@ HRESULT Renderer::present_frame_d3d12(const ScenePresentInputs* inputs){
  d3d12_->set_frame_generation(frame_generation_mode_);
  if(!fg_frame_image_){hudless_d3d12_.reset();hudless_gamma_d3d12_.reset();}
  HRESULT hr=scene_composited_?flush_native():composite_world();
- if(SUCCEEDED(hr)){transition_profile_pass("ui_composition");hr=render_pending_blits();}
- if(FAILED(hr)){bridge_report_event("present_step_failed","step=render_pending_blits (D3D12)");return hr;}
- if(FAILED(hr=draw_hud_asset_frames(inputs?&inputs->hud_frames:nullptr))){bridge_report_event("present_step_failed","step=hud_asset_frames (D3D12)");return hr;}
+ if(FAILED(hr)){bridge_report_event("present_step_failed","step=world (D3D12)");return hr;}
+ // A failed interface step still presents the frame (eid3d-public#1): the
+ // frame's command list closes only in present(), so returning here left it
+ // open and every later frame recorded into it (the descriptor ring grew to
+ // 983488 inside one "frame" and the screen stayed black). The batch is
+ // dropped, the game resends its interface whole, and the frame shows
+ // without it.
+ const auto interface_failed=[&](const char* step,HRESULT failure){
+  pending_blits_.clear();
+  overlay_mirror_reset_.store(true,std::memory_order_release);
+  static std::uint64_t reported=0;const auto count=++reported;
+  if(count<=8||!(count&(count-1))){
+   char detail[160];std::snprintf(detail,sizeof(detail),"step=%s (D3D12) hr=%08lx count=%llu (the frame shows without this interface; the game resends it whole)",step,static_cast<unsigned long>(failure),static_cast<unsigned long long>(count));
+   bridge_report_event("present_step_failed",detail);
+  }
+ };
+ transition_profile_pass("ui_composition");
+ if(FAILED(hr=render_pending_blits()))interface_failed("render_pending_blits",hr);
+ if(FAILED(hr=draw_hud_asset_frames(inputs?&inputs->hud_frames:nullptr)))interface_failed("hud_asset_frames",hr);
  transition_profile_pass("present_bookkeeping");
  if(debug_overlay_.initialized())debug_overlay_.maintain();
  if(debug_overlay_.first_run_pending()){AmbientWorldSource world;if(bridge_ambient_world_source(world)&&world.terrain)debug_overlay_.open_first_run_settings();}
@@ -1735,8 +1751,8 @@ HRESULT Renderer::present_frame_d3d12(const ScenePresentInputs* inputs){
    // report cursor lag with frame generation. FSR takes generated-frame UI
    // from the real back buffer, so its cursor is the real frame's either way.
    if(generated){try{generated_cursor=pending_cursor_;generated_cursor_wanted=true;}catch(const std::bad_alloc&){}}
-   try{pending_blits_.push_back(std::move(pending_cursor_));}catch(const std::bad_alloc&){return E_OUTOFMEMORY;}
-   if(FAILED(hr=render_pending_blits())){bridge_report_event("present_step_failed","step=cursor_composition (D3D12)");return hr;}
+   bool queued=false;try{pending_blits_.push_back(std::move(pending_cursor_));queued=true;}catch(const std::bad_alloc&){interface_failed("cursor_composition",E_OUTOFMEMORY);}
+   if(queued&&FAILED(hr=render_pending_blits()))interface_failed("cursor_composition",hr);
   }
   pending_cursor_={};
  }
@@ -1771,8 +1787,8 @@ HRESULT Renderer::present_frame_d3d12(const ScenePresentInputs* inputs){
   d3d12_->select_generated_screen();
   debug_overlay_.render_again();
   if(generated_cursor_wanted){
-   try{pending_blits_.push_back(std::move(generated_cursor));}catch(const std::bad_alloc&){return E_OUTOFMEMORY;}
-   if(FAILED(hr=render_pending_blits())){bridge_report_event("present_step_failed","step=generated cursor (D3D12)");return hr;}
+   bool queued=false;try{pending_blits_.push_back(std::move(generated_cursor));queued=true;}catch(const std::bad_alloc&){interface_failed("generated cursor",E_OUTOFMEMORY);}
+   if(queued&&FAILED(hr=render_pending_blits()))interface_failed("generated cursor",hr);
   }
   if(FAILED(apply_gamma_ramp_d3d12()))d3d12_->omit("gamma_ramp on the generated frame (D3D12 pass failed)",false);
  }else debug_overlay_.forget_rendered_frame();

@@ -177,8 +177,9 @@ void Pipelines::work() {
     }
 }
 
-// Load from the library, else create and store. Library calls are
-// serialised; the driver compile (Create*PipelineState) runs in parallel.
+// Load from the library, else create and store. Loads, creates and stores
+// run on every worker at once (library_mutex_ shared); only a save's snapshot
+// holds the library alone.
 void Pipelines::build(Entry& entry) {
     LARGE_INTEGER frequency{}, begin{};
     QueryPerformanceFrequency(&frequency);
@@ -211,7 +212,7 @@ void Pipelines::build(Entry& entry) {
     }
     {
         const double waiting = now();
-        std::lock_guard<std::mutex> lock(library_mutex_);
+        std::shared_lock<std::shared_mutex> lock(library_mutex_);
         const double loading = now();
         hr = entry.compute ? library_->LoadComputePipeline(entry.name.c_str(), &entry.compute_desc, IID_PPV_ARGS(&pipeline))
                            : library_->LoadGraphicsPipeline(entry.name.c_str(), &entry.graphics, IID_PPV_ARGS(&pipeline));
@@ -223,7 +224,6 @@ void Pipelines::build(Entry& entry) {
         }
     }
     if (SUCCEEDED(hr)) {
-        entry.pipeline = pipeline;
         ++loaded_;
         elapsed();
         return;
@@ -246,10 +246,10 @@ void Pipelines::build(Entry& entry) {
     elapsed();
     // Also kept in the loaded library: save() falls back to writing that one
     // when the driver refuses a pipeline for the new library.
-    std::lock_guard<std::mutex> lock(library_mutex_);
+    std::shared_lock<std::shared_mutex> lock(library_mutex_);
     (void)library_->StorePipeline(entry.name.c_str(), pipeline.Get());
     entry.stored = true;
-    dirty_ = true;
+    dirty_.store(true);
 }
 
 std::string Pipelines::timing() const {
@@ -262,7 +262,7 @@ std::string Pipelines::timing() const {
     char text[768];
     std::snprintf(text, sizeof(text),
                   "library file %zu KB; loaded %u in %.1f ms (slowest %.1f ms: %s); not in it %u, %.1f ms asking; "
-                  "%.1f ms waiting for the library lock (loads run one at a time); created %u in %.1f ms (slowest %.1f ms: %s)",
+                  "%.1f ms waiting for the library lock (a save's snapshot); created %u in %.1f ms (slowest %.1f ms: %s)",
                   library_bytes_.size() / 1024, load_timing_.count, load_timing_.total, load_timing_.slowest,
                   narrow(load_timing_.slowest_name).c_str(), miss_timing_.count, miss_timing_.total, lock_timing_.total,
                   create_timing_.count, create_timing_.total, create_timing_.slowest, narrow(create_timing_.slowest_name).c_str());
@@ -342,11 +342,12 @@ bool Pipelines::save(std::string& reason, bool* written) {
     std::lock_guard<std::mutex> saving(save_mutex_);
     // The pipelines to write and the cleared dirty flag in one step, under
     // both locks: a worker sets its entry's pipeline and stored before
-    // it releases library_mutex_, so every pipeline in library_ by now is in
-    // this list, and one stored after it sets dirty_ again for the next save.
+    // it releases its shared hold of library_mutex_, and this snapshot holds it
+    // alone, so every pipeline in library_ by now is in this list, and one
+    // stored after it sets dirty_ again for the next save.
     std::vector<std::pair<const wchar_t*, ID3D12PipelineState*>> ready;  // entries_ never shrink: the pointers stay valid
     {
-        std::lock_guard<std::mutex> library(library_mutex_);
+        std::unique_lock<std::shared_mutex> library(library_mutex_);
         if (!dirty_ || !device1_ || !library_) return true;  // unchanged: the file already holds them
         std::lock_guard<std::mutex> lock(mutex_);
         for (const auto& entry : entries_)
@@ -358,8 +359,7 @@ bool Pipelines::save(std::string& reason, bool* written) {
     // waits for this write (0.4-0.7 s on a GTX 1070 Ti).
     const auto fail = [&](std::string why) {
         reason = std::move(why);
-        std::lock_guard<std::mutex> library(library_mutex_);
-        dirty_ = true;  // the next save tries again
+        dirty_ = true;  // the next save tries again (atomic: no lock, which a cold load could hold for seconds)
         return false;
     };
     ComPtr<ID3D12PipelineLibrary> fresh;
@@ -373,7 +373,7 @@ bool Pipelines::save(std::string& reason, bool* written) {
     // ones), so the file never loses a pipeline in use.
     std::vector<char> bytes;
     if (refused) {
-        std::lock_guard<std::mutex> library(library_mutex_);
+        std::unique_lock<std::shared_mutex> library(library_mutex_);
         bytes.resize(library_->GetSerializedSize());
         hr = library_->Serialize(bytes.data(), bytes.size());
     } else {

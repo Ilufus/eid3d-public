@@ -1306,6 +1306,18 @@ void Renderer::write_ui_vertices(void* destination,const std::vector<UINT>& vert
  }
 }
 
+namespace{
+// A retired surface's texture for this flush (render_pending_blits): few
+// retire in one flush, so a vector, which allocates nothing until one does
+// (an empty unordered_map allocates on MSVC, every flush). Null: out of memory.
+template<class Texture>
+Texture* retired_texture(std::vector<std::pair<std::uint64_t,Texture>>& retired,std::uint64_t key) noexcept{
+ for(auto& entry:retired)if(entry.first==key)return &entry.second;
+ try{retired.emplace_back(key,Texture{});}catch(const std::bad_alloc&){return nullptr;}
+ return &retired.back().second;
+}
+}
+
 HRESULT Renderer::render_pending_blits(){
 #ifdef EID3D11_TESTING
  test_last_character_pane_draw_calls_=0;
@@ -1400,6 +1412,12 @@ HRESULT Renderer::render_pending_blits(){
  std::vector<ID3D11ShaderResourceView*> views;
  std::vector<std::uint32_t> text_atlas_pixels;
  std::vector<std::uint8_t> stale;
+ // A retired surface's queued quads, in queue order (eid3d-public#1: the
+ // intro video's surface retired with its full upload and 128 partial
+ // updates still queued; each upload went to a texture of its own quad, so
+ // every partial found no base): its full upload and partial updates build
+ // on one texture for this flush, outside the cache the surface left.
+ std::vector<std::pair<std::uint64_t,OverlayTexture>> retired;
  try{views.reserve(pending_blits_.size());stale.assign(pending_blits_.size(),0);}catch(const std::bad_alloc&){return E_OUTOFMEMORY;}
  std::size_t at=0;
  for(auto& pending:pending_blits_){
@@ -1409,14 +1427,17 @@ HRESULT Renderer::render_pending_blits(){
   if(pending.presentation_fill){views.push_back(nullptr);continue;}
   ID3D11ShaderResourceView* view=pending.srv.Get();
   if(!pending.gpu){
-   OverlayTexture transient;
    const auto surface_id=pending.source_is_surface?pending.source_id:0;
-   if(pending.source_destroyed&&pending.partial){
-    transient.texture=pending.texture;transient.srv=pending.srv;
-    transient.surface_id=surface_id;transient.generation=pending.base_generation;
-    transient.width=pending.width;transient.height=pending.height;
+   OverlayTexture* slot=pending.source_destroyed?retired_texture(retired,pending.cache_key):&overlay_textures_[pending.cache_key];
+   if(!slot)return E_OUTOFMEMORY;
+   auto& cached=*slot;  // valid this quad only (retired may grow on the next)
+   // The cache texture retire_surface handed this quad, when no upload of
+   // this flush built one.
+   if(pending.source_destroyed&&pending.partial&&!cached.texture&&pending.texture){
+    cached.texture=pending.texture;cached.srv=pending.srv;
+    cached.surface_id=surface_id;cached.generation=pending.base_generation;
+    cached.width=pending.width;cached.height=pending.height;
    }
-   auto& cached=pending.source_destroyed?transient:overlay_textures_[pending.cache_key];
    // A partial refresh requires the texture measured at queue time.
    if(pending.partial&&(!cached.texture||!cached.srv||cached.width!=pending.width||cached.height!=pending.height||cached.surface_id!=surface_id||cached.generation<pending.base_generation||cached.generation>pending.generation)){stale[quad]=1;views.push_back(nullptr);continue;}
    if(!cached.texture||!cached.srv||cached.surface_id!=surface_id||cached.width!=pending.width||cached.height!=pending.height){
@@ -1549,10 +1570,13 @@ HRESULT Renderer::render_pending_blits(){
 // interface stayed black (eid3d-public#1). views holds one entry per quad.
 template<class View>
 void Renderer::drop_stale_ui_quads(std::vector<View>& views,std::vector<std::uint8_t>& stale) noexcept{
- bool any=false;
+ bool any=false,reset=false;
  for(std::size_t index=0;index<stale.size();++index){
   if(!stale[index]||pending_blits_[index].presentation_fill)continue;
   any=true;
+  // A live surface's quad means the game's mirror is wrong: it restarts. A
+  // retired one's needs nothing resent (no quad can name it again).
+  if(!pending_blits_[index].source_destroyed)reset=true;
   if(index>0&&pending_blits_[index-1].presentation_fill)stale[index-1]=1;
   static std::uint64_t reported=0;const auto count=++reported;
   if(count<=8||!(count&(count-1))){
@@ -1560,10 +1584,10 @@ void Renderer::drop_stale_ui_quads(std::vector<View>& views,std::vector<std::uin
    const auto found=overlay_textures_.find(p.cache_key);
    const bool held=found!=overlay_textures_.end()&&(d3d12_?bool(found->second.d3d12):bool(found->second.texture));
    char detail[256];
-   std::snprintf(detail,sizeof(detail),"source=%llu %ux%u base=%llu new=%llu cache=%s%llu retired=%d count=%llu (not drawn this flush; the game resends it whole)",
+   std::snprintf(detail,sizeof(detail),"source=%llu %ux%u base=%llu new=%llu cache=%s%llu retired=%d count=%llu (not drawn this flush%s)",
     static_cast<unsigned long long>(p.source_id),p.width,p.height,static_cast<unsigned long long>(p.base_generation),
     static_cast<unsigned long long>(p.generation),held?"":"missing ",held?static_cast<unsigned long long>(found->second.generation):0ull,
-    p.source_destroyed?1:0,static_cast<unsigned long long>(count));
+    p.source_destroyed?1:0,static_cast<unsigned long long>(count),p.source_destroyed?"":"; the game resends it whole");
    bridge_report_event("ui_quad_stale",detail);
   }
  }
@@ -1575,7 +1599,7 @@ void Renderer::drop_stale_ui_quads(std::vector<View>& views,std::vector<std::uin
   ++write;
  }
  pending_blits_.resize(write);views.resize(write);
- overlay_mirror_reset_.store(true,std::memory_order_release);
+ if(reset)overlay_mirror_reset_.store(true,std::memory_order_release);
 }
 
 // x64 host, renderer_backend=d3d12: render_pending_blits' upload and draw
@@ -1586,6 +1610,7 @@ HRESULT Renderer::render_pending_blits_d3d12(){
  std::vector<const D3D12Texture*> views;
  std::vector<std::uint32_t> text_atlas_pixels;
  std::vector<std::uint8_t> stale;
+ std::vector<std::pair<std::uint64_t,OverlayTexture>> retired;  // as in render_pending_blits
  try{views.reserve(pending_blits_.size());stale.assign(pending_blits_.size(),0);}catch(const std::bad_alloc&){return E_OUTOFMEMORY;}
  std::size_t at=0;
  for(auto& pending:pending_blits_){
@@ -1593,14 +1618,15 @@ HRESULT Renderer::render_pending_blits_d3d12(){
   if(pending.presentation_fill){views.push_back(nullptr);continue;}
   const D3D12Texture* view=pending.d3d12.get();
   if(!pending.gpu){
-   OverlayTexture transient;
    const auto surface_id=pending.source_is_surface?pending.source_id:0;
-   if(pending.source_destroyed&&pending.partial){
-    transient.d3d12=pending.d3d12;
-    transient.surface_id=surface_id;transient.generation=pending.base_generation;
-    transient.width=pending.width;transient.height=pending.height;
+   OverlayTexture* slot=pending.source_destroyed?retired_texture(retired,pending.cache_key):&overlay_textures_[pending.cache_key];
+   if(!slot)return E_OUTOFMEMORY;
+   auto& cached=*slot;  // valid this quad only (retired may grow on the next)
+   if(pending.source_destroyed&&pending.partial&&!cached.d3d12&&pending.d3d12){
+    cached.d3d12=pending.d3d12;
+    cached.surface_id=surface_id;cached.generation=pending.base_generation;
+    cached.width=pending.width;cached.height=pending.height;
    }
-   auto& cached=pending.source_destroyed?transient:overlay_textures_[pending.cache_key];
    if(pending.partial&&(!cached.d3d12||cached.width!=pending.width||cached.height!=pending.height||cached.surface_id!=surface_id||cached.generation<pending.base_generation||cached.generation>pending.generation)){stale[quad]=1;views.push_back(nullptr);continue;}
    if(!cached.d3d12||cached.surface_id!=surface_id||cached.width!=pending.width||cached.height!=pending.height){
     cached={};cached.surface_id=surface_id;cached.width=pending.width;cached.height=pending.height;

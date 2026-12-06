@@ -32,7 +32,7 @@ interface, and the renderer draws them. Support confirmed for:
 - **Dejavu** («Дежавю»): the mod the renderer was first developed for. The
   whole game has been played through on it from start to finish.
 - **Lost in Astral** («Затерянные в Астрале»), on its own game executable.
-- **XXX-MOD** (10.8.1 HARD), on its own `XXXM.exe`.
+- **XXX-MOD** (10.8.1), on its own `XXXM.exe`.
 - **Legend of Erlang** («Легенда об Эрланге»).
 - **Through Darkness** («Сквозь Темноту»), tested on its alpha/demo build.
 - **Classic Mod**.

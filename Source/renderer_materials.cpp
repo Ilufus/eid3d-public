@@ -1653,8 +1653,12 @@ void Renderer::refresh_material_profile_indices_d3d12() noexcept {
         if (!record.occupied || !record.command.material_backing) continue;
         const std::uint32_t profile = material_profile_index_d3d12(record.command.material_backing);
         if (record.command.instance.padding[1] == profile) continue;
+        if (record.references && !record.scheduled) {
+            // Out of memory: the rest is brought up to date next frame.
+            try { native_instance_dirty_.push_back(index); } catch (const std::bad_alloc&) { material_profiles_indexed_ = UINT64_MAX; return; }
+            record.scheduled = true;
+        }
         record.command.instance.padding[1] = profile;record.uploaded = false;
-        if (record.references && !record.scheduled) { native_instance_dirty_.push_back(index);record.scheduled = true; }
     }
 }
 

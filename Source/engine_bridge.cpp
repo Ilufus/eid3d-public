@@ -24299,9 +24299,14 @@ bool install_retained_source_hooks(std::uint8_t* image) noexcept {
     }};
     const auto& kStock=retained_source_contract().stock;
     if (running_game_sites().report.engine == GameEngine::lia)
-        for (const auto& range:kLiaRetainedSourceRanges)
-            if (!object_suffix_live_code_matches(image,static_cast<std::uint32_t>(range[0]),
-                    static_cast<std::size_t>(range[1]),range[2])) return false;
+        for (const auto& range:kLiaRetainedSourceRanges) {
+            const auto rva=static_cast<std::uint32_t>(range[0]);
+            const auto bytes=static_cast<std::size_t>(range[1]);
+            if (!object_suffix_live_code_matches(image,rva,bytes,range[2]) &&
+                !(rva==kLiaRetainedSourceEntryRvas[1] &&
+                  object_suffix_live_code_matches(image,rva,bytes,kLiaXxxModAddMobRangeHash)))
+                return false;
+        }
 
     std::array<void*, kRetainedSourceHookCount> forwarding{};
     std::array<bool, kRetainedSourceHookCount> chained{};
@@ -24991,7 +24996,13 @@ bool live_game_image_range_hash(
     const auto* cursor = begin;
     const DWORD allowed_protection = access == LiveGameRangeAccess::executable ?
         PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY :
-        access == LiveGameRangeAccess::read_only_data ? PAGE_READONLY :
+        // .rdata spans: a mod that re-protects the page (XXX-MOD.asi leaves
+        // the footprint vtable page PAGE_EXECUTE_WRITECOPY) keeps the
+        // same bytes; the hash, the fingerprinted span and AllocationBase
+        // still decide. PAGE_EXECUTE alone cannot be read.
+        access == LiveGameRangeAccess::read_only_data ?
+        PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY |
+        PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY :
         PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY |
         PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
     while (cursor < end) {
@@ -25029,8 +25040,10 @@ bool object_suffix_live_code_matches(
 }
 
 // LiA guards contain immutable vtable slots as well as executable bodies.
-// Keep code checks executable-only; only its fingerprinted .rdata spans use
-// read-only pages. Mutable state and foreign allocations remain inadmissible.
+// Keep code checks executable-only; only its fingerprinted .rdata spans are
+// read as data, whatever protection a mod left on them (their bytes are
+// hashed on every check). Mutable state and foreign allocations remain
+// inadmissible.
 bool lia_live_contract_range_matches(const std::uint8_t* image,
     std::uint32_t rva,std::size_t bytes,std::uint64_t expected) noexcept {
     if (rva < kLiaReadOnlyDataRva)

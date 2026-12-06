@@ -382,24 +382,38 @@ PVOID g_handler=nullptr;
 // theCursor SetPos 005E679F, 005EADBB and the camera handlers 0062FF4A,
 // 0062FFFA warp to theCursor+0x78/+0x7C; 0062F07A feeds GetCursorPos to the
 // interface. Runtime-library callers that convert themselves are untouched.
+// LiA (C7B085C1, and XXX-MOD's XXXM.exe, same bytes; #383): theCursor update
+// 00522EC4 stores GetCursorPos as its position (+7C/+80); its relative mode
+// (flag +8C) reads 00522E65 and warps back to +7C/+80 at 00522EAF, so both
+// stay in game coordinates; theCursor placement 00526867, the camera
+// handlers 0055F6B7 and 0055F757 warp to theCursor's position; 00560180
+// feeds GetCursorPos to the interface. The runtime caller 00606D68 is left.
 void install_game_cursor_coordinates(bool sites_ok){
  static bool attempted=false;if(attempted)return;attempted=true;
  if(!sites_ok){trace("GameCursor.Rejected","cursor site bytes differ in game.exe");return;}
  auto* image=reinterpret_cast<std::uint8_t*>(GetModuleHandleW(nullptr));
- constexpr std::uint32_t kGetImportRva=0x0033b49c,kSetImportRva=0x0033b4a0;
- struct Site{std::uint32_t rva,import_rva;};
- constexpr Site sites[]={{0x001e538c,kGetImportRva},{0x0022f07a,kGetImportRva},{0x001e679f,kSetImportRva},
-  {0x001eadbb,kSetImportRva},{0x0022ff4a,kSetImportRva},{0x0022fffa,kSetImportRva}};
- for(const auto& site:sites){
+ struct Site{std::uint32_t rva;bool set;};
+ constexpr Site base_sites[]={{0x001e538c,false},{0x0022f07a,false},{0x001e679f,true},
+  {0x001eadbb,true},{0x0022ff4a,true},{0x0022fffa,true}};
+ constexpr Site lia_sites[]={{0x00122e65,false},{0x00122eaf,true},{0x00122ec4,false},
+  {0x00126867,true},{0x0015f6b7,true},{0x0015f757,true},{0x00160180,false}};
+ const bool lia=owned::running_game_sites().report.engine==owned::GameEngine::lia;
+ const std::uint32_t kGetImportRva=lia?0x002204d4:0x0033b49c,kSetImportRva=lia?0x002204d8:0x0033b4a0;
+ const Site* const sites=lia?lia_sites:base_sites;
+ const std::size_t site_count=lia?std::size(lia_sites):std::size(base_sites);
+ for(std::size_t index=0;index<site_count;++index){
+  const Site& site=sites[index];
+  const std::uint32_t import_rva=site.set?kSetImportRva:kGetImportRva;
   std::uint32_t target=0;std::memcpy(&target,image+site.rva+2,4);
-  if(image[site.rva]!=0xff||image[site.rva+1]!=0x15||target!=static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(image+site.import_rva))){
+  if(image[site.rva]!=0xff||image[site.rva+1]!=0x15||target!=static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(image+import_rva))){
    trace("GameCursor.Rejected","rva=%08lx bytes differ; cursor stays in screen coordinates",(unsigned long)site.rva);return;}
  }
  const owned::GameCursorHooks hooks=owned::game_cursor_hooks(reinterpret_cast<owned::GetCursorPosFn*>(image+kGetImportRva),
   reinterpret_cast<owned::SetCursorPosFn*>(image+kSetImportRva));
- for(const auto& site:sites){
+ for(std::size_t index=0;index<site_count;++index){
+  const Site& site=sites[index];
   const std::uint32_t entry=static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(
-   site.import_rva==kGetImportRva?static_cast<void*>(hooks.get_entry):static_cast<void*>(hooks.set_entry)));
+   site.set?static_cast<void*>(hooks.set_entry):static_cast<void*>(hooks.get_entry)));
   DWORD protection=0,ignored=0;
   if(!VirtualProtect(image+site.rva+2,4,PAGE_EXECUTE_READWRITE,&protection)){trace("GameCursor.Failed","rva=%08lx",(unsigned long)site.rva);continue;}
   std::memcpy(image+site.rva+2,&entry,4);VirtualProtect(image+site.rva+2,4,protection,&ignored);
@@ -408,7 +422,7 @@ void install_game_cursor_coordinates(bool sites_ok){
  // Harness runs drive the game without input: keep a parked cursor off the
  // window edges so the game does not edge-scroll the harness camera.
  owned::set_game_cursor_harness(GetEnvironmentVariableA("EI_RENDERER_HARNESS_DIR",nullptr,0)>0);
- trace("GameCursor.Installed","sites=%u",(unsigned)(sizeof(sites)/sizeof(sites[0])));
+ trace("GameCursor.Installed","engine=%s sites=%u",lia?"lia":"base",(unsigned)site_count);
 }
 
 void install_runtime_bridges(){
@@ -496,7 +510,10 @@ bool apply_output_window(HWND window,const OutputWindowPlacement& placement){
 // The game hands its window over at SetCooperativeLevel; eid3d11.ini chooses
 // borderless fullscreen on the primary monitor (default) or windowed.
 bool configure_output_window(HWND window,const owned::DisplaySettings* requested=nullptr){
- if(!window)return false;char processPath[MAX_PATH]{};GetModuleFileNameA(nullptr,processPath,MAX_PATH);const char* name=std::strrchr(processPath,'\\');name=name?name+1:processPath;if(_stricmp(name,"game.exe")!=0)return false;
+ // Only a verified game image (base game.exe, LiA game.exe, XXX-MOD XXXM.exe),
+ // never another program that loads ddraw.dll: the exe name is not the test
+ // (XXX-MOD's XXXM.exe kept its stock 4:3 window and cursor window).
+ if(!window || owned::running_game_sites().report.engine==owned::GameEngine::unsupported)return false;
  auto user32=GetModuleHandleA("user32.dll");using SetThreadDpiContext=HANDLE(WINAPI*)(HANDLE);auto setThread=reinterpret_cast<SetThreadDpiContext>(GetProcAddress(user32,"SetThreadDpiAwarenessContext"));if(setThread)setThread(reinterpret_cast<HANDLE>(-4));
  const owned::DisplaySettings display=requested?*requested:owned::read_display_settings(owned::renderer_config_path().c_str());
  OutputWindowPlacement placement{};if(!plan_output_window(window,display,placement) || !apply_output_window(window,placement))return false;

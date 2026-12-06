@@ -32,6 +32,7 @@ interface, and the renderer draws them. Support confirmed for:
 - **Dejavu** («Дежавю»): the mod the renderer was first developed for. The
   whole game has been played through on it from start to finish.
 - **Lost in Astral** («Затерянные в Астрале»), on its own game executable.
+- **XXX-MOD** (10.8.1 HARD), on its own `XXXM.exe`.
 - **Legend of Erlang** («Легенда об Эрланге»).
 - **Through Darkness** («Сквозь Темноту»), tested on its alpha/demo build.
 - **Classic Mod**.
@@ -229,6 +230,9 @@ for what your PC needs.
 2. Find the folder that holds the game's `game.exe`. In the standard
    installation (GOG among them) that is the game's main folder; some mod
    builds (Dejavu among them) keep `game.exe` in an `Engine` folder inside it.
+   XXX-MOD: use the folder that holds `XXXM.exe`, keep `XXX-MOD.asi` there,
+   and start the game with `XXXM.exe` (starting it through `XXX-MOD.exe` has
+   not been tested).
 3. Copy everything from the zip into that folder (back up any `ddraw.dll`
    already there):
    - `ddraw.dll`;
@@ -247,7 +251,12 @@ for what your PC needs.
    ```
 
    Lost in Astral keeps its settings under its own name: there use
-   `EITESTTEST2` in place of `EvilIslands`.
+   `EITESTTEST2` in place of `EvilIslands`. XXX-MOD keeps them under
+   `EvilIslands Add-on`:
+
+   ```
+   reg add "HKCU\Software\Nival Interactive\EvilIslands Add-on\General Settings" /v TextureQuality /t REG_DWORD /d 0 /f
+   ```
 
 Start the game and press F10 for the settings. The first start suggests a
 preset for your graphics card and explains the main choices. To build it

@@ -156,6 +156,19 @@ const UiCanvasContract& ui_canvas() noexcept {
     return running_game_sites().report.engine == GameEngine::lia ? lia : base;
 }
 
+// theCursor clamps its position to two limits it copies from the surface size
+// once, when it is created. The init call names the object (mov ecx,
+// theCursor); the update clamp reads the limits.
+struct CursorLimitContract {
+    std::uintptr_t cursor, init_call, clamp_x, clamp_y;
+    std::uint8_t limits;  // offset of the x limit; the y limit follows it
+};
+const CursorLimitContract& cursor_limits() noexcept {
+    static constexpr CursorLimitContract base{0x7c7bd8,0x5daebf,0x5e53ba,0x5e53c7,0x58};
+    static constexpr CursorLimitContract lia{0x6b8918,0x51e30e,0x522eef,0x522efc,0x54};
+    return running_game_sites().report.engine == GameEngine::lia ? lia : base;
+}
+
 struct UiPointerContract {
     std::uintptr_t camera_delta, global_delta;
     std::array<std::uintptr_t,2> global_pixels;
@@ -3221,6 +3234,11 @@ void widescreen_refresh_display(unsigned width,unsigned height) noexcept {
     // Refresh owned composition/minimap conversion after their current native
     // owners have moved. Font units and cached raster backing extents stay fixed.
     widescreen_set_surface(width,height);
+    // theCursor's limits were copied from the old surface size: widened after
+    // it was created, the cursor stopped at the old width (x=1024 of 1365 on
+    // LiA).
+    auto* limits=reinterpret_cast<LONG*>(at(cursor_limits().cursor)+cursor_limits().limits);
+    limits[0]=LONG(width);limits[1]=LONG(height);
     *reinterpret_cast<unsigned*>(ui)=width;*reinterpret_cast<unsigned*>(ui+4)=height;
     auto* dd=*reinterpret_cast<std::uint8_t**>(ui+8);
     auto& native_rect=*reinterpret_cast<RECT*>(dd+0x24);native_rect.right=native_rect.left+LONG(width);native_rect.bottom=native_rect.top+LONG(height);

@@ -1340,7 +1340,9 @@ HRESULT Renderer::render_pending_blits(){
     if(made!=created.end())usable=made->second==expected;
     else{const auto found=overlay_textures_.find(pending.cache_key);
      usable=found!=overlay_textures_.end()&&found->second.texture&&found->second.srv&&found->second.generation==expected;}
-    if(!usable){drop[index]=1;any=true;}
+    // With its presentation fill (as drop_stale_ui_quads), which would
+    // otherwise pair with the next quad.
+    if(!usable){drop[index]=1;any=true;if(index>0&&pending_blits_[index-1].presentation_fill)drop[index-1]=1;}
     else if(pending.partial)created[pending.cache_key]=pending.generation;
    }
    if(any){
@@ -1428,7 +1430,13 @@ HRESULT Renderer::render_pending_blits(){
   ID3D11ShaderResourceView* view=pending.srv.Get();
   if(!pending.gpu){
    const auto surface_id=pending.source_is_surface?pending.source_id:0;
-   OverlayTexture* slot=pending.source_destroyed?retired_texture(retired,pending.cache_key):&overlay_textures_[pending.cache_key];
+   OverlayTexture* slot=nullptr;
+   if(pending.source_destroyed)slot=retired_texture(retired,pending.cache_key);
+   else if(pending.partial){  // no base held: stale, without adding an empty entry
+    const auto found=overlay_textures_.find(pending.cache_key);
+    if(found==overlay_textures_.end()){stale[quad]=1;views.push_back(nullptr);continue;}
+    slot=&found->second;
+   }else{try{slot=&overlay_textures_[pending.cache_key];}catch(const std::bad_alloc&){}}
    if(!slot)return E_OUTOFMEMORY;
    auto& cached=*slot;  // valid this quad only (retired may grow on the next)
    // The cache texture retire_surface handed this quad, when no upload of
@@ -1473,6 +1481,7 @@ HRESULT Renderer::render_pending_blits(){
   views.push_back(view);
  }
  drop_stale_ui_quads(views,stale);
+ if(pending_blits_.empty())return S_OK;  // every quad was stale
  // present_image inserts the two quads together. Resolve their shared
  // uploaded view after all uploads, including destroyed-source transients.
  for(std::size_t index=0;index<pending_blits_.size();++index){
@@ -1619,7 +1628,13 @@ HRESULT Renderer::render_pending_blits_d3d12(){
   const D3D12Texture* view=pending.d3d12.get();
   if(!pending.gpu){
    const auto surface_id=pending.source_is_surface?pending.source_id:0;
-   OverlayTexture* slot=pending.source_destroyed?retired_texture(retired,pending.cache_key):&overlay_textures_[pending.cache_key];
+   OverlayTexture* slot=nullptr;
+   if(pending.source_destroyed)slot=retired_texture(retired,pending.cache_key);
+   else if(pending.partial){  // as render_pending_blits
+    const auto found=overlay_textures_.find(pending.cache_key);
+    if(found==overlay_textures_.end()){stale[quad]=1;views.push_back(nullptr);continue;}
+    slot=&found->second;
+   }else{try{slot=&overlay_textures_[pending.cache_key];}catch(const std::bad_alloc&){}}
    if(!slot)return E_OUTOFMEMORY;
    auto& cached=*slot;  // valid this quad only (retired may grow on the next)
    if(pending.source_destroyed&&pending.partial&&!cached.d3d12&&pending.d3d12){
@@ -1657,6 +1672,7 @@ HRESULT Renderer::render_pending_blits_d3d12(){
   views.push_back(view);
  }
  drop_stale_ui_quads(views,stale);
+ if(pending_blits_.empty())return S_OK;  // every quad was stale
  for(std::size_t index=0;index<pending_blits_.size();++index){
   if(!pending_blits_[index].presentation_fill)continue;
   if(index+1>=views.size()||pending_blits_[index+1].presentation_fill||!views[index+1])return E_UNEXPECTED;

@@ -155,6 +155,7 @@ inline GameSiteReport verify_game_sites(const std::vector<std::uint8_t>& file) {
         report.group[static_cast<std::size_t>(GameSiteGroup::world_projection)] = true;
         report.group[static_cast<std::size_t>(GameSiteGroup::focus)] = true;
         report.group[static_cast<std::size_t>(GameSiteGroup::camera_pan)] = true;
+        report.group[static_cast<std::size_t>(GameSiteGroup::cursor_coordinates)] = true;
         sites = kLiaGameSites;
         count = std::size(kLiaGameSites);
     }

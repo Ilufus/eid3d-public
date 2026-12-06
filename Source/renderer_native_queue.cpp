@@ -2104,7 +2104,9 @@ void Renderer::release_native_instance(UINT index) noexcept{
    if(!--group.references)native_material_groups_dirty_=true;
    record.group_bound=false;
   }
-  record.owner.reset();record.fur.reset();record.command={};record.occupied=false;record.uploaded=false;native_instance_free_.push_back(index);
+  record.owner.reset();record.fur.reset();record.command={};record.occupied=false;record.uploaded=false;
+  // Out of memory: the slot is not reused (the table only grows past it).
+  try{native_instance_free_.push_back(index);}catch(const std::bad_alloc&){return;}
   std::push_heap(native_instance_free_.begin(),native_instance_free_.end(),std::greater<UINT>());
  }
 }

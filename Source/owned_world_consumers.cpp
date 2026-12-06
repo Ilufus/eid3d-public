@@ -1103,6 +1103,7 @@ const ground_cover::HostedPlantData* ground_cover::hosted_plant_data() noexcept 
     static const HostedPlantData* parsed=[]() -> const HostedPlantData* {
         static HostedPlantData data;
         const auto fail=[](const char* why){bridge_append_probe_event("hosted_plants_omitted",why);return nullptr;};
+        try {  // the tables and path: out of memory omits the hosted plants
         HMODULE module=nullptr;wchar_t path[MAX_PATH]{};
         if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
             reinterpret_cast<LPCWSTR>(&ground_cover::hosted_plant_data),&module)||!GetModuleFileNameW(module,path,MAX_PATH))
@@ -1154,6 +1155,7 @@ const ground_cover::HostedPlantData* ground_cover::hosted_plant_data() noexcept 
         for(const auto& host:data.hosts)
             if(std::uint64_t(host.first_part)+host.parts>data.parts.size())return fail("a hosted plant host's parts are damaged; no hosted plants");
         return &data;
+        } catch (const std::bad_alloc&) { return fail("out of memory reading eid3d_hosted\\hosted_plants.bin; no hosted plants"); }
     }();
     return parsed;
 }

@@ -238,6 +238,7 @@ void Pipelines::build(Entry& entry) {
         WideCharToMultiByte(CP_UTF8, 0, entry.name.c_str(), -1, name, sizeof(name), nullptr, nullptr);
         entry.error = hresult_text(entry.compute ? "CreateComputePipelineState" : "CreateGraphicsPipelineState", hr) +
                       " for " + name;
+        elapsed();
         return;
     }
     pipeline->SetName(entry.name.c_str());

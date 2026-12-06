@@ -77,7 +77,8 @@ HRESULT Renderer::build_native_hiz() noexcept {
         description.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
         if (FAILED(hr = device_->CreateTexture2D(&description, nullptr, &native_hiz_))) { native_hiz_failed_ = true; return hr; }
         if (FAILED(hr = device_->CreateShaderResourceView(native_hiz_.Get(), nullptr, &native_hiz_srv_))) { native_hiz_failed_ = true; return hr; }
-        native_hiz_uav_.resize(mips); native_hiz_mip_srv_.resize(mips);
+        try { native_hiz_uav_.resize(mips); native_hiz_mip_srv_.resize(mips); }
+        catch (const std::bad_alloc&) { native_hiz_failed_ = true; return E_OUTOFMEMORY; }
         for (UINT mip = 0; mip < mips; ++mip) {
             D3D11_UNORDERED_ACCESS_VIEW_DESC uav{}; uav.Format = DXGI_FORMAT_R32_FLOAT;
             uav.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D; uav.Texture2D.MipSlice = mip;

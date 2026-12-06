@@ -33,10 +33,10 @@ bool Pacer::start(Core& core, std::string& reason) {
         return false;
     }
     list_->Close();
-    event_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     main_event_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     timer_ = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
-    if (!event_ || !main_event_) { reason = "CreateEvent (frame generation presents) failed"; return false; }
+    if (!main_event_) { reason = "CreateEvent (frame generation presents) failed"; return false; }
+    present_failure_.store(S_OK, std::memory_order_relaxed);
     value_ = 0;
     std::fill(std::begin(allocator_values_), std::end(allocator_values_), 0);
     std::fill(std::begin(slot_values_), std::end(slot_values_), 0);
@@ -73,7 +73,7 @@ void Pacer::stop() noexcept {
     for (auto& allocator : allocators_) allocator.Reset();
     fence_.Reset();
     queue_.Reset();
-    for (HANDLE* handle : {&event_, &main_event_, &timer_})
+    for (HANDLE* handle : {&main_event_, &timer_})
         if (*handle) { CloseHandle(*handle); *handle = nullptr; }
     presenter_ = nullptr;
 }
@@ -119,12 +119,25 @@ Pacer::Stats Pacer::stats() const noexcept {
     return stats;
 }
 
-// The pacer fence reaching value (any thread: its own event per call).
-void Pacer::wait_value(std::uint64_t value) noexcept {
-    if (!fence_ || fence_->GetCompletedValue() >= value) return;
-    HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    if (event && SUCCEEDED(fence_->SetEventOnCompletion(value, event))) WaitForSingleObject(event, 5000);
-    if (event) CloseHandle(event);
+// The pacer fence reaching value (any thread: one event per thread, kept
+// for the thread's life). False: not reached in 5 s (a lost device reads as
+// reached; its Present reports it).
+bool Pacer::wait_value(std::uint64_t value) noexcept {
+    if (!fence_ || fence_->GetCompletedValue() >= value) return true;
+    struct ThreadEvent {
+        HANDLE handle = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        ~ThreadEvent() { if (handle) CloseHandle(handle); }
+    };
+    thread_local ThreadEvent event;
+    if (!event.handle || FAILED(fence_->SetEventOnCompletion(value, event.handle))) return false;
+    // A signal left from an earlier timed-out wait can wake this one early.
+    const ULONGLONG deadline = GetTickCount64() + 5000;
+    for (;;) {
+        if (fence_->GetCompletedValue() >= value) return true;
+        const ULONGLONG now = GetTickCount64();
+        if (now >= deadline) return false;
+        WaitForSingleObject(event.handle, static_cast<DWORD>(deadline - now));
+    }
 }
 
 // A high-resolution timer to about a millisecond before, then a short spin
@@ -150,7 +163,13 @@ bool Pacer::copy_and_present(ID3D12Resource* source, std::uint64_t& signalled, c
     presenter_->wait_frame_latency();
     const unsigned index = next_allocator_;
     next_allocator_ = (next_allocator_ + 1) % kLists;
-    wait_value(allocator_values_[index]);
+    // An allocator whose copy is still in flight is never reset: the
+    // present is skipped (the GPU is stalled or lost).
+    if (!wait_value(allocator_values_[index])) {
+        static bool reported = false;
+        if (!reported) { reported = true; remote::host_log("d3d12: frame generation copy still running after 5 s; present skipped"); }
+        return false;
+    }
     ID3D12CommandAllocator* allocator = allocators_[index].Get();
     if (FAILED(allocator->Reset()) || FAILED(list_->Reset(allocator, nullptr))) return false;
     ID3D12Resource* back = presenter_->back_buffer();
@@ -184,6 +203,10 @@ bool Pacer::copy_and_present(ID3D12Resource* source, std::uint64_t& signalled, c
     queue_->Signal(fence_.Get(), signalled);
     allocator_values_[index] = signalled;
     if (FAILED(hr)) {
+        if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
+            HRESULT none = S_OK;
+            present_failure_.compare_exchange_strong(none, hr, std::memory_order_release);
+        }
         static bool reported = false;
         if (!reported) { reported = true; remote::host_log("d3d12: frame generation Present failed (0x%08lX)", static_cast<unsigned long>(hr)); }
         return false;

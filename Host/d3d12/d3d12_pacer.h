@@ -10,6 +10,7 @@
 #include "d3d12_core.h"
 #include "frame_limiter.h"
 
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <mutex>
@@ -44,20 +45,24 @@ public:
     // between real-frame GPU completions (ms).
     struct Stats { std::uint64_t generated = 0, real = 0; double real_interval_ms = 0; };
     Stats stats() const noexcept;
+    // The first device-loss result of a pacer Present (S_OK: none), for the
+    // executor to fail the frame as its own Present would.
+    HRESULT present_failure() const noexcept { return present_failure_.load(std::memory_order_acquire); }
     static constexpr unsigned kSlots = 2;
 
 private:
     struct Frame;
     void run() noexcept;
     bool copy_and_present(ID3D12Resource* source, std::uint64_t& signalled, const Frame& frame) noexcept;
-    void wait_value(std::uint64_t value) noexcept;
+    bool wait_value(std::uint64_t value) noexcept;
     static void sleep_until(std::int64_t deadline, std::int64_t frequency, HANDLE timer) noexcept;
 
     Core* core_ = nullptr;
     Presenter* presenter_ = nullptr;
     ComPtr<ID3D12CommandQueue> queue_;
     ComPtr<ID3D12Fence> fence_;
-    HANDLE event_ = nullptr, main_event_ = nullptr, timer_ = nullptr;
+    HANDLE main_event_ = nullptr, timer_ = nullptr;
+    std::atomic<HRESULT> present_failure_{S_OK};
     static constexpr unsigned kLists = 4;
     ComPtr<ID3D12CommandAllocator> allocators_[kLists];
     std::uint64_t allocator_values_[kLists] = {};

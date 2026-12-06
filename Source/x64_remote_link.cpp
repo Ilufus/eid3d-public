@@ -605,7 +605,8 @@ bool host_presented() noexcept { return false; }
 
 Writer::Writer(Op op, std::uint32_t payload_bytes) noexcept {
     auto& l = link();
-    const std::uint32_t total = (static_cast<std::uint32_t>(sizeof(Record)) + payload_bytes + 7u) & ~7u;
+    // 64-bit: a payload near 4 GiB must not wrap to a small record.
+    const std::uint64_t whole = (std::uint64_t(sizeof(Record)) + payload_bytes + 7u) & ~std::uint64_t(7);
     EnterCriticalSection(&l.ring_lock);
     // The lock is recursive: a record started inside another would
     // interleave the two. Never expected.
@@ -613,16 +614,32 @@ Writer::Writer(Op op, std::uint32_t payload_bytes) noexcept {
     t_in_writer = true;
     // Dropped records go to a scratch buffer: the device is gone, a chunking
     // bug (reported once), or the space never came (the device is lost).
+    // lose() only marks the device lost here: a stalled or healthy host still
+    // reads the ring, so the ring takes the bytes (without memory for the
+    // scratch buffer) only once the host process has exited.
     const auto drop = [&] {
-        if (t_scratch.size() < total) t_scratch.resize(total);
-        cursor_ = t_scratch.data() + sizeof(Record);
         end_ = l.write_pos;
+        if (t_scratch.size() >= whole) { cursor_ = t_scratch.data() + sizeof(Record); return; }
+        try {
+            t_scratch.resize(static_cast<std::size_t>(whole));
+            cursor_ = t_scratch.data() + sizeof(Record);
+            return;
+        } catch (const std::bad_alloc&) {}
+        if (l.ring && whole <= l.ring_bytes &&
+            (!l.host_process || WaitForSingleObject(l.host_process, 0) == WAIT_OBJECT_0)) {
+            cursor_ = l.ring + sizeof(Record);
+            return;
+        }
+        // Nowhere to put the bytes the caller writes next.
+        log("out of memory for a dropped %llu-byte record", static_cast<unsigned long long>(whole));
+        std::terminate();
     };
-    if (l.removed.load(std::memory_order_relaxed) || total > l.ring_bytes / 2) {
-        if (total > l.ring_bytes / 2) lose("a record exceeded half the ring (internal chunking error)");
+    if (l.removed.load(std::memory_order_relaxed) || whole > l.ring_bytes / 2) {
+        if (whole > l.ring_bytes / 2) lose("a record exceeded half the ring (internal chunking error)");
         drop();
         return;
     }
+    const std::uint32_t total = static_cast<std::uint32_t>(whole);
     std::uint32_t offset = static_cast<std::uint32_t>(l.write_pos % l.ring_bytes);
     if (offset + total > l.ring_bytes) {
         const std::uint32_t pad = l.ring_bytes - offset;

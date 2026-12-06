@@ -1626,7 +1626,19 @@ HRESULT Renderer::present_frame_d3d12(const ScenePresentInputs* inputs){
  d3d12_->set_frame_generation(frame_generation_mode_);
  if(!fg_frame_image_){hudless_d3d12_.reset();hudless_gamma_d3d12_.reset();}
  HRESULT hr=scene_composited_?flush_native():composite_world();
- if(FAILED(hr)){bridge_report_event("present_step_failed","step=world (D3D12)");return hr;}
+ // A failed world step still finishes the frame, as the interface steps
+ // below do: returning here left the frame's command list open and the
+ // settings gate swapped (pipeline_gate_out). The frame shows without its
+ // world image.
+ if(FAILED(hr)){
+  // A pass that failed may leave an offscreen or depth-only target bound.
+  d3d12_->set_target(nullptr);
+  static std::uint64_t reported=0;const auto count=++reported;
+  if(count<=8||!(count&(count-1))){
+   char detail[128];std::snprintf(detail,sizeof(detail),"step=world (D3D12) hr=%08lx count=%llu (the frame shows without its world image)",static_cast<unsigned long>(hr),static_cast<unsigned long long>(count));
+   bridge_report_event("present_step_failed",detail);
+  }
+ }
  // A failed interface step still presents the frame (eid3d-public#1): the
  // frame's command list closes only in present(), so returning here left it
  // open and every later frame recorded into it (the descriptor ring grew to

@@ -2880,9 +2880,9 @@ public:
     }
 
     HRESULT draw_ui(const owned::D3D12UiPass& pass) override {
+        if (!pass.draw_count || !pass.vertex_bytes) return S_OK;
         ID3D12GraphicsCommandList* list = open_target();
         if (!list) return failure_.empty() ? S_OK : E_FAIL;  // minimized: nothing visible
-        if (!pass.draw_count || !pass.vertex_bytes) return S_OK;
         std::string reason;
         UploadAllocation vertices, constants;
         if (!upload_push(pass.vertices, pass.vertex_bytes, 16, vertices, reason)) return fail(E_OUTOFMEMORY, reason);
@@ -3341,6 +3341,10 @@ public:
             pacer_.submit(presenter_, generated_drawn_ ? generated_[fg_slot_]->resource.Get() : nullptr, real_[fg_slot_]->resource.Get(),
                           submitted, fg_slot_, reflex::frame_start(), reflex::frame_taken(), sync_interval, frame_limit);
             reflex::marker(reflex::Marker::present_end, reflex::frame());
+            // A lost device on the pacer's Present fails the frame as the
+            // executor's own Present does.
+            if (const HRESULT lost = pacer_.present_failure(); FAILED(lost))
+                return fail(lost, hresult_text("IDXGISwapChain::Present (frame generation)", lost));
         } else if (shown) {
             if (fsr_on_) {
                 // The configure with this frame's id goes right before Present

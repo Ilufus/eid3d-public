@@ -5046,12 +5046,15 @@ private:
                                                                 : D3D12_COLOR_WRITE_ENABLE_RED);
             }
         }
-        if (state.custom_blend.custom & owned::D3D12NativeState::kCustomGuideTargetsOpaque) {
+        if (state.custom_blend.custom & (owned::D3D12NativeState::kCustomGuideTargetsOpaque |
+                                         owned::D3D12NativeState::kCustomMotionTargetsOpaque)) {
             desc.BlendState.IndependentBlendEnable = TRUE;
+            const bool motion_opaque = (state.custom_blend.custom & owned::D3D12NativeState::kCustomMotionTargetsOpaque) != 0;
+            const bool guide_opaque = (state.custom_blend.custom & owned::D3D12NativeState::kCustomGuideTargetsOpaque) != 0;
             for (UINT index = 1; index < 8; ++index) {
                 auto& target = desc.BlendState.RenderTarget[index];
                 target = desc.BlendState.RenderTarget[0];
-                if (index >= 5) {
+                if ((motion_opaque && (index == 3 || index == 4)) || (guide_opaque && index >= 5)) {
                     target.BlendEnable = FALSE;
                     target.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
                 }

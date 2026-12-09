@@ -248,6 +248,11 @@ float2 cameraMotionPS(FullVertex i) : SV_Target {
     float2 previousPixel = float2(previous.x / previous.w * .5 + .5, .5 - previous.y / previous.w * .5) * size;
     return previousPixel - pixel;
 }
+// Frame generation's depth (render size): the world depth plane as R32_FLOAT.
+// DLSS-FG reads the D24S8 world depth as a constant far depth (its input
+// view shows it all white, its camera vectors lose all parallax); a
+// single-channel float copy it reads.
+float fgDepthPS(FullVertex i) : SV_Target { return worldDepth.Load(int3(i.position.xy, 0)); }
 // The host's upscaled image (output size) to the output, and with depth the
 // world depth (nearest world texel) to the interface depth.
 float4 dlssPresentPS(FullVertex i) : SV_Target { return float4(input0.Load(int3(i.position.xy, 0)).rgb, 1); }
@@ -285,7 +290,7 @@ public:
         if(source.empty())return;
         out.push_back({source,"SMAA",nullptr,"sceneVS","vs_4_1",D3DCOMPILE_OPTIMIZATION_LEVEL3});
         for(const char* entry:{"edgePS","weightPS","blendPS","copyPS","upscalePS","upscaleDepthPS",
-                               "cameraMotionPS","dlssPresentPS","dlssPresentDepthPS","reactivePS","stretchPS","fadePS"})
+                               "cameraMotionPS","dlssPresentPS","dlssPresentDepthPS","reactivePS","stretchPS","fadePS","fgDepthPS"})
             out.push_back({source,"SMAA",nullptr,entry,"ps_4_1",D3DCOMPILE_OPTIMIZATION_LEVEL3});
     }
 private:
@@ -316,7 +321,7 @@ private:
                                            &motion_ps_,&present_ps_,&present_depth_ps_};
         for(unsigned i=0;i<9;++i){code.Reset();if(FAILED(hr=compile(programs[1+i],code)))return hr;
             if(FAILED(hr=create_shader(device,code->GetBufferPointer(),code->GetBufferSize(),nullptr,shaders[i]->GetAddressOf())))return hr;}
-        // programs[10] is reactivePS (D3D12 only); [11] stretchPS; [12] fadePS.
+        // programs[10] is reactivePS (D3D12 only); [11] stretchPS; [12] fadePS; [13] fgDepthPS (D3D12 only).
         code.Reset();if(FAILED(hr=compile(programs[11],code)))return hr;
         if(FAILED(hr=create_shader(device,code->GetBufferPointer(),code->GetBufferSize(),nullptr,stretch_ps_.GetAddressOf())))return hr;
         code.Reset();if(FAILED(hr=compile(programs[12],code)))return hr;

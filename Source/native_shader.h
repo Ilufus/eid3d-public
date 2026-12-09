@@ -5647,8 +5647,9 @@ NativePixelResult nativePS(NativeOutput i NATIVE_GUIDE_OUT){
    c.rgb=max(c.rgb-emission,0)*keep+emission;c0=max(c0-emission,0)*keep+emission;
    // The game's own per-vertex specular on profiled pixels (user decision):
    // metal keeps it; a dielectric keeps it by its F0 (1 at .04) and
-   // smoothness, so bone, leather and cloth stop shining like metal.
-   if(!NATIVE_MATERIAL_WORLD&&nativeSpecularEnable!=0){
+   // smoothness, so bone, leather and cloth stop shining like metal. An
+   // effect colour in the specular (2: the stun pulse) stays whole.
+   if(!NATIVE_MATERIAL_WORLD&&nativeSpecularEnable==1){
     float smooth=1-roughness;
     float3 drop=i.s.rgb*(1-lerp(saturate(dielectricF0*25)*smooth*smooth,1,metal));
     c.rgb=max(c.rgb-drop,0);c0=max(c0-drop,0);

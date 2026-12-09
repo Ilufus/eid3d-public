@@ -214,7 +214,7 @@ Renderer::UpscalerFrame Renderer::begin_upscaler_frame(){
  std::memcpy(fg_previous_clip_.data(),previous,sizeof(float)*16);fg_jitter_[0]=dlss_jitter_[0];fg_jitter_[1]=dlss_jitter_[1];
  if(frame.camera){
   transition_profile_pass("scene_dlss_motion");
-  if(d3d12_)camera_motion_d3d12(frame.clip_to_world,previous);
+  if(d3d12_){camera_motion_d3d12(frame.clip_to_world,previous);if(frame_generation_mode_==1)fg_upscaler_valid_=copy_frame_generation_depth_d3d12();}
   else{
    (void)plan_pass("scene_motion",nullptr,nullptr,plan_read(PlanTarget::world_depth)); // the upscaler steps bind their own targets
    scene_composite_.camera_motion(context_.Get(),depth_srv_.Get(),frame.clip_to_world,previous,dlss_jitter_[0],dlss_jitter_[1]);
@@ -1685,8 +1685,11 @@ HRESULT Renderer::present_frame_d3d12(const ScenePresentInputs* inputs){
  // Presents frame generation must not interpolate (logged on change while
  // the inputs are on). Movies come in as loading pictures (present_image).
  // A full-screen interface (interface quad cover, below) is not one either.
+ // A harness run plays behind the user's own window, like its background
+ // cap below: its frames stay game frames there.
+ static const bool harness_run=[](){char v[8]{};return GetEnvironmentVariableA("EI_RENDERER_HARNESS_DIR",v,sizeof(v))>0;}();
  fg_not_game_frame_=(world_output_this_present_?0u:unsigned(kFgNotWorld))|(load_picture_this_frame_?unsigned(kFgNotLoadingPicture):0u)|
-  (load_reveal_holding_?unsigned(kFgNotRevealHold):0u)|(hwnd_&&!window_in_front()?unsigned(kFgNotInFront):0u);
+  (load_reveal_holding_?unsigned(kFgNotRevealHold):0u)|(hwnd_&&!harness_run&&!window_in_front()?unsigned(kFgNotInFront):0u);
  // Full-screen interface over a live world (trade, outfit, camp): the
  // interface quads drawn so far this present (the cursor comes later).
  const float ui_coverage=interface_coverage();
@@ -1709,7 +1712,6 @@ HRESULT Renderer::present_frame_d3d12(const ScenePresentInputs* inputs){
  }
  static const bool developer_mode=renderer_developer_mode();
  const PresentationSettings presentation=presentation_settings(debug_overlay_.config(),developer_mode);
- static const bool harness_run=[](){char v[8]{};return GetEnvironmentVariableA("EI_RENDERER_HARNESS_DIR",v,sizeof(v))>0;}();
  int frame_limit=static_cast<int>(presentation.frame_limit);
  // Frame generation's auto-off sees the player's cap only: a background
  // present is no game frame (fg_not_game_frame_) and never a low-rate sample,

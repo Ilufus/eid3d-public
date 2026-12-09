@@ -2912,7 +2912,43 @@ bool install_interface() noexcept {
         g_widget_stubs[index] = stub;
         ++wrapped;
     }
+    // XXX-MOD mana bar (LiA an engine function, 0x57274E-0x572795, the
+    // same bytes in both shipped XXXM.exe builds): the bar's ratio MP/maxMP
+    // has no upper clamp, so a unit above its maximum mana (XXX-MOD buffs
+    // reach about 9.5x) stretches the bar across the bottom HUD. Its fidiv at
+    // 0x57277D jumps to a stub that clamps the ratio to 1 and continues at
+    // 0x572789. Stock bytes only; other bytes leave the bar as the game has it.
+    constexpr std::uintptr_t kManaBlock = 0x57274E, kManaRatio = 0x57277D, kManaContinue = 0x572789;
+    std::uint8_t* mana_clamp = nullptr;
+    if (running_game_sites().report.engine == GameEngine::lia) {
+        static constexpr std::uint8_t kManaBytes[] = {
+            0x66,0x83,0xB8,0x84,0x01,0x00,0x00,0x00,0x76,0x2B,0x0F,0xB7,0x90,0x84,0x01,0x00,0x00,0x0F,0xB7,0x80,
+            0x82,0x01,0x00,0x00,0x89,0x44,0x24,0x20,0x51,0x89,0x54,0x24,0x20,0xDB,0x44,0x24,0x24,0xD9,0x1C,0x24,
+            0x6A,0x00,0xE8,0x53,0x28,0xE9,0xFF,0xDA,0x74,0x24,0x1C,0xEB,0x06,0xD9,0x05,0xB4,0x06,0x62,0x00,0xD9,
+            0x05,0xB4,0x93,0x62,0x00,0x8B,0x8E,0x08,0x01,0x00,0x00};
+        if (in_file(kManaBlock, sizeof(kManaBytes)) && std::memcmp(stock(kManaBlock), kManaBytes, sizeof(kManaBytes)) == 0 &&
+            stock_bytes(kManaBlock, sizeof(kManaBytes)) && (mana_clamp = g_arena.take(24)) != nullptr) {
+            static constexpr std::uint8_t kStub[24] = {
+                0xDA,0x74,0x24,0x1C, // fidiv dword [esp+1Ch]  ratio = MP / maxMP (stock)
+                0xD9,0xE8,           // fld1
+                0xDB,0xF1,           // fcomi st, st(1)
+                0x72,0x07,           // jb over                 1 < ratio
+                0xDD,0xD8,           // fstp st(0)              keep the ratio
+                0xE9,0,0,0,0,        // jmp 0x572789
+                0xDD,0xD9,           // over: fstp st(1)        keep 1
+                0xE9,0,0,0,0};       // jmp 0x572789
+            std::memcpy(mana_clamp, kStub, sizeof(kStub));
+            const std::int32_t first = relative_to(mana_clamp + 17, at(kManaContinue));
+            const std::int32_t second = relative_to(mana_clamp + 24, at(kManaContinue));
+            std::memcpy(mana_clamp + 13, &first, 4);
+            std::memcpy(mana_clamp + 20, &second, 4);
+        } else event("lia_mana_clamp_off", "mana bar site bytes differ");
+    }
     if (!g_arena.seal()) { fail("code_arena_seal_failed"); return false; }
+    if (mana_clamp) {
+        if (!write_branch(kManaRatio, 0xe9, mana_clamp, 6)) { fail("lia_mana_clamp_patch_failed"); return false; }
+        event("lia_mana_clamp", "mana bar ratio clamped to 1 (0x57277D)");
+    }
     for (std::size_t index = 0; index < std::size(hooks); ++index)
         if (hooks[index].va && !write_branch(hooks[index].va, 0xe9, hooks[index].replacement, hook_patch_bytes[index])) { fail("ingress_patch_failed"); return false; }
     for (std::size_t index = 0; index < kWidgetMethodCount; ++index)

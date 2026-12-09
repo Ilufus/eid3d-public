@@ -257,13 +257,12 @@ void Present::run(Renderer& renderer) {
             InterlockedIncrement(&control.display_apply_serial);
         }
         InterlockedExchange(&control.config_saved, static_cast<long>(overlay.config().saves()));
-        // The HUD layout editor: what the overlay changed while the game's
-        // layout is unlocked goes to the game process at once, so its HUD
-        // follows the drag; lock saves the ini as before.
+        // Forward live overlay edits (HUD drag, highlight/portrait/game-side
+        // toggles) to the game process at once instead of waiting for Save.
         struct Sent { bool boolean; int integer; float floating; };
         static std::vector<Sent> sent;
         const auto& options = overlay.config().options();
-        if (game_hud_editing() && sent.size() == options.size()) {
+        if (sent.size() == options.size()) {
             for (std::size_t i = 0; i < options.size(); ++i) {
                 const auto& option = options[i];
                 auto& last = sent[i];

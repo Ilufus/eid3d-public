@@ -110,6 +110,10 @@ struct D3D12NativeState {
     // state's blend, target 2 keeps the larger of its value and the output
     // (MAX), so each liquid flush's march adds its water to the frame's glow.
     static constexpr UINT kCustomTarget2Max = 32;
+    // The world pass's object motion targets (3-4) take the output unblended
+    // while targets 0-2 keep the state's blend: posed character units draw
+    // with alpha blend enabled and still write exact per-vertex motion.
+    static constexpr UINT kCustomMotionTargetsOpaque = 64;
     struct CustomBlend {
         UINT custom = 0, source = D3D11_BLEND_ONE, destination = D3D11_BLEND_ZERO, op = D3D11_BLEND_OP_ADD;
         UINT source_alpha = D3D11_BLEND_ONE, destination_alpha = D3D11_BLEND_ZERO, op_alpha = D3D11_BLEND_OP_ADD;

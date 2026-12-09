@@ -767,6 +767,7 @@ void extract_static_objects(const std::vector<std::uint8_t>& bytes,
 
 bool parse_lnk(const ResourceBlob& blob, std::vector<ModelLink>& links,
                ResourceFailure& failure) {
+    links.clear();  // a retry over the bytes past the entry starts afresh
     if (!blob.bytes || blob.bytes->size() < 4) {
         fail(failure, ResourceFailureCode::parse, "LNK header is truncated");
         return false;
@@ -781,6 +782,7 @@ bool parse_lnk(const ResourceBlob& blob, std::vector<ModelLink>& links,
     }
     std::size_t cursor = 4;
     std::unordered_map<std::string, std::uint32_t> prior;
+    std::set<std::pair<std::uint32_t, std::string>> children;  // (parent, child) links made
     std::uint32_t dropped = 0;
     try { links.reserve(count); } catch (...) {
         fail(failure, ResourceFailureCode::parse, "LNK allocation failed");
@@ -806,29 +808,32 @@ bool parse_lnk(const ResourceBlob& blob, std::vector<ModelLink>& links,
                  "LNK contains a truncated name");
             return false;
         }
-        // The game refuses a repeated (or unnamed) node as a child and as a
-        // geometry range, so it is never positioned or drawn: drop it.
+        // an engine function (0x50CD70) appends every node to the
+        // game's list, unnamed and repeated ones included, so the list keeps
+        // the LNK's count and order. Linking uses FindNode (the first node of
+        // that name, 0x50CC20) and AddChildNode (0x50BE30), which refuses a
+        // second child of the same name under one parent: that node stays
+        // unlinked.
         const std::string child_key = fold_ascii(link.child);
-        if (link.child.empty() ||
-            !prior.emplace(child_key, static_cast<std::uint32_t>(links.size())).second) {
-            ++dropped;
-            continue;
-        }
+        if (link.child.empty() || prior.count(child_key)) ++dropped;
+        // The shipped loader links a node only when its named parent has
+        // already been added. A missing, empty, or later parent leaves this
+        // node unattached; the declared name remains available for diagnostics.
+        // With no root at all the game leaves every node unplaced; the
+        // nodes are kept the same way.
         if (!link.parent.empty()) {
             const auto found = prior.find(fold_ascii(link.parent));
-            // The shipped loader links a node only when its named parent has
-            // already been added. A missing or later parent leaves this node
-            // unattached; the declared name remains available for diagnostics.
-            // With no root at all the game leaves every node unplaced; the
-            // nodes are kept the same way.
-            if (found != prior.end()) link.parent_index = found->second;
+            if (found != prior.end() && children.emplace(found->second, child_key).second)
+                link.parent_index = found->second;
         }
+        if (!link.child.empty())
+            prior.emplace(child_key, static_cast<std::uint32_t>(links.size()));
         links.push_back(std::move(link));
     }
     // Bytes after the declared links are never read by the game.
     if (dropped) {
         char detail[224];
-        std::snprintf(detail, sizeof(detail), "%s: %u repeated or unnamed LNK nodes dropped, as the game does",
+        std::snprintf(detail, sizeof(detail), "%s: %u repeated or unnamed LNK nodes kept in the list, as the game does",
                       blob.identity.canonical_name.c_str(), dropped);
         bridge_append_probe_event("lnk_nodes_dropped", detail);
     }
@@ -2899,8 +2904,17 @@ bool decode_model_skeleton_resources(const ResourceBlob& model_blob,
     ResourceBlob links;
     ModelCpuAsset result;
     if (!models.open(model_blob, failure) || !bones.open(bone_blob, failure) ||
-        !models.resolve(visual_reference, links, failure) ||
-        !parse_lnk(links, result.links, failure)) return false;
+        !models.resolve(visual_reference, links, failure)) return false;
+    if (!parse_lnk(links, result.links, failure)) {
+        // an engine function reads its stored count unchecked from
+        // the mapped .mod, so a count past the entry reads the container bytes
+        // after it (XXX-MOD unhufe: 366 declared, 365 stored, zeros after).
+        if (failure.code != ResourceFailureCode::parse ||
+            !models.resolve_through_end(visual_reference, links, failure) ||
+            !parse_lnk(links, result.links, failure)) return false;
+        bridge_append_probe_event("lnk_read_past_entry",
+            (visual_reference + ": LNK count runs past its entry; read on into the .mod as the game does").c_str());
+    }
     if (result.links.empty()) {
         // The game accepts an empty LNK and draws nothing for it.
         fail(failure, ResourceFailureCode::parse, "visual skeleton has no nodes (the game draws nothing)");
@@ -2911,19 +2925,27 @@ bool decode_model_skeleton_resources(const ResourceBlob& model_blob,
         ResourceBlob selected;
         ModelNodeCpuAsset node;
         node.name = link.child;
-        if (!bones.resolve(link.child, selected, failure)) {
-            if (failure.code != ResourceFailureCode::not_found) return false;
+        // An unnamed node (kept like the game's list) has no BON to find.
+        if (link.child.empty() || !bones.resolve(link.child, selected, failure)) {
+            if (!link.child.empty() && failure.code != ResourceFailureCode::not_found) return false;
             // The shipped loader retains missing-BON nodes. Their transform
             // is not established, so retain identity without inventing one.
             node.transform_available = false;
         } else {
-            if (!selected.bytes || (selected.bytes->size() != 12 && selected.bytes->size() != 96)) {
-                fail(failure, ResourceFailureCode::parse, "BON requires one or eight position endpoints");
+            const std::size_t size = selected.bytes ? selected.bytes->size() : 0;
+            if (size != 12 && size != 72 && size != 96) {
+                fail(failure, ResourceFailureCode::parse, "BON requires one, six or eight position endpoints");
                 return false;
             }
-            node.bone_positions.resize(selected.bytes->size()/4);
+            // A 72-byte BON is the old six-point bone (LoadAnimationNodeBone,
+            // base 0x5ACB80 / XXXM.exe file 0xFEB14: size 72 -> LoadOldBone):
+            // lerp(lerp(o0,o1,s),o2,g) and lerp(lerp(o3,o4,s),o5,g), blended by
+            // tall. As eight points that is o0 o1 o2 o2 o3 o4 o5 o5.
+            static constexpr std::size_t old_points[8] = {0,1,2,2,3,4,5,5};
+            node.bone_positions.resize(size == 72 ? 24 : size/4);
             for (std::size_t i = 0; i < node.bone_positions.size(); ++i) {
-                node.bone_positions[i] = read_float(selected.bytes->data()+4*i);
+                const std::size_t source = size == 72 ? old_points[i/3]*3 + i%3 : i;
+                node.bone_positions[i] = read_float(selected.bytes->data()+4*source);
                 // The game uses BON endpoints unchecked; zero a non-finite one.
                 if (!std::isfinite(node.bone_positions[i])) {
                     node.bone_positions[i] = 0.0f;

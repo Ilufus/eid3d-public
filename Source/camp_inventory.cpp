@@ -153,6 +153,17 @@ bool lia_camp_ranges_match(const std::array<std::array<std::uint64_t,3>,N>& rang
     }
     return true;
 }
+// LiA's perk spans, or XXX-MOD's: its two level-cap spans and LiA's others.
+bool lia_camp_perk_ranges_match() noexcept {
+    if(lia_camp_ranges_match(kLiaCampPerkRanges))return true;
+    if(!lia_camp_ranges_match(kLiaXxxModCampPerkRanges))return false;
+    for(const auto& range:kLiaCampPerkRanges) {
+        bool replaced=false;
+        for(const auto& xxx:kLiaXxxModCampPerkRanges)replaced=replaced||xxx[0]==range[0];
+        if(!replaced&&!lia_camp_ranges_match(std::array<std::array<std::uint64_t,3>,1>{{range}}))return false;
+    }
+    return true;
+}
 bool lia_camp_drawing_matches() noexcept {
     if (!lia_camp_ranges_match(kLiaCampDrawingRanges) ||
         !bridge_camp_draw_text_matches() || !bridge_camp_surface_clear_matches()) return false;
@@ -1604,7 +1615,7 @@ bool prepare_perk_viewport() noexcept {
         const std::uint8_t redraw[]{0x6a,0xff,0x68,0x68,0x5d,0x61,0,0x64,0xa1,0,0,0,0,0x50,0x64,0x89,0x25,0,0,0,0,0x83,0xec,0x40};
         const auto owner=resolve_entry_owner(game+0x157790,redraw,sizeof(redraw),7,&addon_module_contains);
         if(supported_addon || owner.owner!=EntryOwner::stock ||
-           !lia_camp_ranges_match(kLiaCampPerkRanges))return false;
+           !lia_camp_perk_ranges_match())return false;
     } else {
         const std::uint8_t redraw[]{0x6a,0xff,0x68,0x58,0xcc,0x72,0,0x64,0xa1,0,0,0,0,0x50,0x64,0x89,0x25,0,0,0,0,0x83,0xec,0x40};
         const std::uint8_t ranges[]{0x8b,0x91,0x6c,0x01,0,0,0x8b,0x81,0x68,0x01,0,0,0x2b,0xd0,0xb8,0xab,0xaa,0xaa,0x2a,0xf7,0xea,0xc1,0xfa,0x02};

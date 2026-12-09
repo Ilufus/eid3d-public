@@ -265,6 +265,10 @@ public:
                 ResourceFailure& failure) const;
     bool resolve(const std::string& resource_name, ResourceBlob& blob,
                  ResourceFailure& failure, const ResourceStore* budget = nullptr) const;
+    // The entry's bytes and every container byte after it: what the game's
+    // in-place pointer (CMappedResource over the mapped container) can read.
+    bool resolve_through_end(const std::string& resource_name, ResourceBlob& blob,
+                             ResourceFailure& failure) const;
     std::size_t entry_count() const noexcept;
     std::vector<std::string> entry_names() const;
 

@@ -1302,6 +1302,32 @@ bool MemoryResourceArchive::resolve(const std::string& resource_name,
     return true;
 }
 
+bool MemoryResourceArchive::resolve_through_end(const std::string& resource_name,
+                                                ResourceBlob& blob, ResourceFailure& failure) const {
+    blob = {};
+    ResourceIdentity identity;
+    if (!locate(resource_name,identity,failure)) return false;
+    const auto& entry = impl_->entries[identity.entry_index];
+    const std::uint64_t end = impl_->container.bytes ? impl_->container.bytes->size() :
+        impl_->container.slice->size;
+    auto bytes = std::make_shared<std::vector<std::uint8_t>>();
+    if (!impl_->container.bytes) {
+        if (!impl_->container.slice->read(entry.offset, end-entry.offset, *bytes, failure)) return false;
+    } else {
+        try {
+            bytes->assign(impl_->container.bytes->begin() + entry.offset, impl_->container.bytes->end());
+        } catch (...) {
+            fail(failure, ResourceFailureCode::file_read, "nested resource allocation failed");
+            return false;
+        }
+    }
+    identity.bytes = bytes->size();
+    blob.identity = std::move(identity);
+    blob.bytes = std::move(bytes);
+    failure = {};
+    return true;
+}
+
 std::size_t MemoryResourceArchive::entry_count() const noexcept {
     return impl_->entries.size();
 }

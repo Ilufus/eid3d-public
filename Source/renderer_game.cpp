@@ -921,6 +921,7 @@ HRESULT Renderer::core_present(){
    MemoryBarrier();
    if(written-core_option_edits_read_>static_cast<long>(x64remote::kOptionEdits))core_option_edits_read_=written-x64remote::kOptionEdits;
    const bool echo_free=config.revision()==core_config_revision_;
+   bool edited=false;
    for(;core_option_edits_read_!=written;++core_option_edits_read_){
     const auto& edit=control.option_edits[static_cast<std::uint32_t>(core_option_edits_read_)%x64remote::kOptionEdits];
     char key[sizeof(edit.key)];std::memcpy(key,edit.key,sizeof(key));key[sizeof(key)-1]=0;
@@ -929,8 +930,10 @@ HRESULT Renderer::core_present(){
     if(option->type==RendererOptionType::boolean)(void)config.set_boolean(key,edit.integer!=0);
     else if(option->type==RendererOptionType::integer)(void)config.set_integer(key,edit.integer);
     else if(option->type==RendererOptionType::floating_point)(void)config.set_floating_point(key,edit.floating);
+    edited=true;
    }
    if(echo_free)core_config_revision_=config.revision();
+   if(edited)apply_config_settings();
    const long request=InterlockedExchange(&control.hud_editing_request,0);
    if(request)set_game_hud_editing(request==2);}
   inputs.harness_command_valid=harness_present_step_copy(inputs.harness_command,inputs.harness_entry_id,

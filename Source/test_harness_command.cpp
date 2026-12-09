@@ -152,9 +152,10 @@ HarnessCommand parse_harness_command(std::string_view line) {
         // x y yaw dist pitch, stored in the camera order (x y yaw pitch zoom).
         float values[5]{};
         if (w.size() != 7 || !whole(w[1], command.frames) || command.frames == 0 || command.frames > 100000)
-            return rejected("usage: camera_path <frames 1..100000> x y yaw dist pitch");
+            return rejected("usage: camera_path <frames 1..100000> x y yaw dist pitch (x y may be - : keep the anchor)");
         for (int i = 0; i < 5; ++i)
-            if (!number(w[i + 2], values[i])) return rejected("camera_path: bad number");
+            if (i < 2 && w[i + 2] == "-") values[i] = std::numeric_limits<float>::quiet_NaN(); // keep the anchor
+            else if (!number(w[i + 2], values[i])) return rejected("camera_path: bad number");
         if (values[4] < -90.0f || values[4] > 90.0f) return rejected("camera_path: pitch outside -90..90 degrees");
         if (values[3] <= 0.0f) return rejected("camera_path: dist must be positive");
         command.number[0] = values[0]; command.number[1] = values[1]; command.number[2] = values[2];

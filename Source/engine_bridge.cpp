@@ -8509,11 +8509,11 @@ bool submit_owned_portrait(void* renderer, void* figure, void* material, BYTE fo
             }
             shown[face.slot] = face.expression;
         }
-        std::array<float,3> lo{}, hi{}, face_lo{}, face_hi{};
+        std::array<float,3> face_lo{}, face_hi{};
         {
-            // The fit boxes: the drawn head and hair, or for a shown helmet the
-            // bare head and hair, so the face keeps the bare head's eye line
-            // and scale and the frame clip trims the helmet.
+            // The fit box: the bare head part (hd only, never hair), so faces
+            // keep the same scale regardless of hairstyle (long female hair or
+            // bald heads) and the frame clip trims hair/helmets.
             const auto drawn = sample.assembly;
             const auto drawn_proportions = sample.proportions;
             std::vector<std::size_t> fit_parts = parts, head_parts;
@@ -8524,8 +8524,7 @@ bool submit_owned_portrait(void* renderer, void* figure, void* material, BYTE fo
             }
             for (const auto index : fit_parts)
                 if (fur_part_stem(sample.assembly->parts[index].name) == "hd") head_parts.push_back(index);
-            const bool boxed = retained_visual_neutral_parts_box(sample, fit_parts, lo, hi) &&
-                retained_visual_neutral_parts_box(sample, head_parts, face_lo, face_hi);
+            const bool boxed = retained_visual_neutral_parts_box(sample, head_parts, face_lo, face_hi);
             sample.assembly = drawn; sample.proportions = drawn_proportions;
             if (!boxed) { reason = "head_box"; return false; }
         }
@@ -8533,17 +8532,17 @@ bool submit_owned_portrait(void* renderer, void* figure, void* material, BYTE fo
         // toward -Y; the face figure is Y-up (its box 1.5 x 2.2 x 1.9 against
         // the head's 0.24 x 0.30 x 0.35) and the identity showed the scalp.
         // R: (x, y, z) -> (x, z, -y) stands the head up, face toward the viewer.
-        const float head_height = hi[2] - lo[2], face_height = box.maximum[1] - box.minimum[1];
+        const float head_height = face_hi[2] - face_lo[2], face_height = box.maximum[1] - box.minimum[1];
         if (!(head_height > 0) || !(face_height > 0)) { reason = "fit_extent"; return false; }
         // Calibrated on the baked face of the same slot (save1159,
         // portrait_head 0 vs 1, fur_mode 0, D3D11, 300 px portrait crop at
-        // 4K): baked eye line 137, chin 213, hair top 45; the unscaled fit
-        // (95f4a2ee) had eye-to-chin 78 (baked 76) but the eye line at 80 and
-        // the hair over the frame; 670bbe04 (0.71, 0.24) measured linear
-        // (eye-to-chin 55). 0.97 of the head+hair fit and the head part's
-        // centre 0.22 of the face figure's height below its box centre put
-        // eye line and chin on the baked ones and the hair top at ~40.
-        constexpr float kPortraitScale = .97f, kPortraitDrop = .22f;
+        // 4K): with retained_visual_neutral_parts_box adding FIG box.center
+        // (unhuma/hd center.z +0.0627, unhufe/hd +0.0916), head_centre is the
+        // true geometric centre of bare hd alone, so kPortraitDrop drops from
+        // 0.22 to 0.005 (0.0627/0.2403*0.825 = 0.2153) and 0.80 keeps both
+        // male and female heads aligned inside the portrait frame without
+        // taller female hair or offset centres pushing them out the top.
+        constexpr float kPortraitScale = .80f, kPortraitDrop = .005f;
         const float scale = kPortraitScale * face_height / head_height;
         // The face (the head part without hair) placed where the baked face sits.
         const std::array<float,3> head_centre{.5f*(face_lo[0]+face_hi[0]), .5f*(face_lo[1]+face_hi[1]), .5f*(face_lo[2]+face_hi[2])};
@@ -8568,7 +8567,7 @@ bool submit_owned_portrait(void* renderer, void* figure, void* material, BYTE fo
                     double(face_to_clip[0]*(face_to_clip[5]*face_to_clip[15]-face_to_clip[7]*face_to_clip[13])-
                            face_to_clip[1]*(face_to_clip[4]*face_to_clip[15]-face_to_clip[7]*face_to_clip[12])+
                            face_to_clip[3]*(face_to_clip[4]*face_to_clip[13]-face_to_clip[5]*face_to_clip[12])),
-                    parts.size(), lo[0], lo[1], lo[2], hi[0], hi[1], hi[2], box.minimum[0], box.minimum[1], box.minimum[2],
+                    parts.size(), face_lo[0], face_lo[1], face_lo[2], face_hi[0], face_hi[1], face_hi[2], box.minimum[0], box.minimum[1], box.minimum[2],
                     box.maximum[0], box.maximum[1], box.maximum[2], scale, face.expression, face.texture);
                 append_bridge_event("owned_portrait_fit", detail, false);
             }
@@ -10659,8 +10658,13 @@ bool visual_main_selector(void* controller, const char** failure = nullptr) noex
 
 // The supported x86 material deque saves a 16-byte emissive value on each
 // native Highlight(TRUE). Highlight(FALSE) reads this same top entry before
-// popping it (game.exe 51CA81-51CAB8). Read that authoritative saved value,
-// without mutating the game's stack or retaining any engine address.
+// popping it (base game.exe 51CA81-51CAB8: 0x200-byte deque blocks; LiA
+// XXXM.exe 4A2EF0/4A2F60: 0x80-byte deque blocks). Read that authoritative
+// saved value, without mutating the game's stack or retaining any engine address.
+std::uintptr_t visual_highlight_deque_block_bytes() noexcept {
+    return running_game_sites().report.engine == GameEngine::lia ? 0x80u : 0x200u;
+}
+
 bool visual_previous_highlight_emissive(const void* material,
                                        std::array<float, 4>& previous) noexcept {
     void* begin = nullptr;
@@ -10674,11 +10678,13 @@ bool visual_previous_highlight_emissive(const void* material,
         !visual_read(material, 0x7c, block_end) ||
         !visual_read(material, 0x80, map_cursor) || end == begin)
         return false;
+    const auto block_bytes = visual_highlight_deque_block_bytes();
+    const auto last_element = block_bytes - sizeof(previous);
     const auto first = reinterpret_cast<std::uintptr_t>(block_begin);
     const auto last = reinterpret_cast<std::uintptr_t>(block_end);
     const auto next = reinterpret_cast<std::uintptr_t>(end);
     const auto cursor = reinterpret_cast<std::uintptr_t>(map_cursor);
-    if (!first || last < first || last-first != 0x200 || next < first || next > last ||
+    if (!first || last < first || last-first != block_bytes || next < first || next > last ||
         (next-first)%sizeof(previous) || cursor < sizeof(void*)) return false;
     void* current_block = nullptr;
     if (!visual_read(map_cursor, 0, current_block) || current_block != block_begin)
@@ -10689,8 +10695,8 @@ bool visual_previous_highlight_emissive(const void* material,
         if (!visual_read(reinterpret_cast<const void*>(cursor-sizeof(void*)),
                 0, preceding_block) || !preceding_block) return false;
         const auto preceding = reinterpret_cast<std::uintptr_t>(preceding_block);
-        if (preceding > UINTPTR_MAX-0x1f0) return false;
-        top = preceding + 0x1f0;
+        if (preceding > UINTPTR_MAX-last_element) return false;
+        top = preceding + last_element;
     } else top = next - sizeof(previous);
     return visual_read(reinterpret_cast<const void*>(top), 0, previous) &&
         finite_vector(previous.data(), previous.size());
@@ -10703,10 +10709,11 @@ bool visual_oldest_highlight_emissive(const void* material,
     if (!visual_read(material,0x64,begin) || !visual_read(material,0x74,end) ||
         !visual_read(material,0x68,block_begin) || !visual_read(material,0x6c,block_end) ||
         !visual_read(material,0x70,map_cursor) || begin==end) return false;
+    const auto block_bytes = visual_highlight_deque_block_bytes();
     const auto first=reinterpret_cast<std::uintptr_t>(block_begin);
     const auto last=reinterpret_cast<std::uintptr_t>(block_end);
     const auto current=reinterpret_cast<std::uintptr_t>(begin);
-    if (!first || last<first || last-first!=0x200 || current<first || current>=last ||
+    if (!first || last<first || last-first!=block_bytes || current<first || current>=last ||
         (current-first)%sizeof(oldest)) return false;
     void* current_block=nullptr;
     return visual_read(map_cursor,0,current_block) && current_block==block_begin &&
@@ -11220,13 +11227,22 @@ bool visual_completed_skeleton(void* object,
         value.asset_decode_ticks += lookup.decode_ticks;
     }
     if (!skeleton) return visual_failure(predicate, "skeleton.decode");
-    if (skeleton->nodes.size() != nodes.size()) return visual_failure(predicate, "skeleton.node_count");
+    if (skeleton->nodes.size() != nodes.size()) {
+        static std::set<std::string> reported;  // one line per model
+        if (reported.insert(mask).second) {
+            char detail[256];
+            std::snprintf(detail, sizeof(detail), "%s: game list %zu nodes, decoded LNK %zu",
+                mask.c_str(), nodes.size(), skeleton->nodes.size());
+            bridge_append_probe_event("skeleton_node_count", detail);
+        }
+        return visual_failure(predicate, "skeleton.node_count");
+    }
     bool root_seen = false;
     for (std::size_t i = 0; i < nodes.size(); ++i) {
         std::string name, parent_name, node_mask;
         void* parent = nullptr;
         const auto& recipe = skeleton->links[i];
-        if (!visual_string(nodes[i], 0x1c, name) || name != recipe.child ||
+        if (!visual_string(nodes[i], 0x1c, name, true) || name != recipe.child ||
             !visual_string(nodes[i], 0x20, parent_name, true) || parent_name != recipe.parent ||
             !visual_string(nodes[i], 0x24, node_mask) || node_mask != mask ||
             !visual_read(nodes[i], 0x28, parent)) return visual_failure(predicate, "skeleton.node_recipe");
@@ -11365,7 +11381,8 @@ void report_missing_bone_part(const ModelCpuAsset& model, std::uint32_t node_ind
     try {
         if (!reported.insert(model.bone_container.key()+'/'+part_name).second) return;
         auto missing = node_index;
-        while (!model.nodes[missing].bone_positions.empty())
+        while (missing < model.nodes.size() && !model.nodes[missing].bone_positions.empty() &&
+               model.links[missing].parent_index < model.nodes.size())
             missing = model.links[missing].parent_index;
         char detail[512]{};
         std::snprintf(detail, sizeof(detail), "model=%s part=%s missing_bone=%s visual=omitted",
@@ -11676,10 +11693,11 @@ bool visual_publish_appearance(void* object, const VisualAppearanceChanges* chan
             materials_ready = visual_part_materials(specific, bindings);
         }
         if (!materials_ready) return visual_failure(predicate, "appearance.material_bindings");
+        // Match an engine function (first match); unnamed nodes are not bindable parts.
         std::map<std::string, std::uint32_t> node_names;
         for (std::size_t i = 0; i < assembly->skeleton->nodes.size(); ++i)
-            if (!node_names.emplace(assembly->skeleton->nodes[i].name, static_cast<std::uint32_t>(i)).second)
-                return visual_failure(predicate, "appearance.duplicate_node");
+            if (!assembly->skeleton->nodes[i].name.empty())
+                node_names.emplace(assembly->skeleton->nodes[i].name, static_cast<std::uint32_t>(i));
         // A unit without a primary or secondary texture name (script-created
         // monsters) takes its unit database skin from that race list.
         std::string database_primary, database_secondary;
@@ -13456,7 +13474,28 @@ bool visual_publish_unit_values(void* object, const float* packet_rate = nullptr
     if (!visual_read(object, 0x320, values.base_z)) return visual_failure(failure, "unit.base_z");
     if (!visual_read(object, 0x33f, values.locomotion)) return visual_failure(failure, "unit.locomotion");
     if (!visual_read(object, 0x254, values.start_animation)) return visual_failure(failure, "unit.start_animation");
-    if (!visual_read(object, 0x144, values.target_half_extent)) return visual_failure(failure, "unit.target_extent");
+    decltype(values.target_half_extent) target_extent{};
+    if (!visual_read(object, 0x144, target_extent)) return visual_failure(failure, "unit.target_extent");
+    if (std::isfinite(target_extent[0]) && target_extent[0] >= 0 &&
+        std::isfinite(target_extent[1]) && target_extent[1] >= 0) {
+        values.target_half_extent = target_extent;
+    } else {
+        // an engine function (LiA 49F1E0, called by Select 4D4970) seeds
+        // max=-FLT_MAX, min=+FLT_MAX and writes -FLT_MAX to +0x144 when no
+        // figure passes its 4F4B80 guard. Keep the prior valid extent (or 0)
+        // rather than rejecting the unit from the world.
+        for (float& axis : values.target_half_extent)
+            if (!std::isfinite(axis) || axis < 0) axis = 0.0f;
+        static std::atomic<bool> logged_invalid_extent{false};
+        if (!logged_invalid_extent.exchange(true)) {
+            char detail[128];
+            std::snprintf(detail, sizeof(detail),
+                "id=%d raw=(%.3g,%.3g) kept=(%.3g,%.3g)", id,
+                double(target_extent[0]), double(target_extent[1]),
+                double(values.target_half_extent[0]), double(values.target_half_extent[1]));
+            append_bridge_event("unit_target_extent_clamped", detail, false);
+        }
+    }
     if (!visual_read(object, 0xcc, values.rate.tall)) return visual_failure(failure, "unit.tall");
     if (!visual_read(specific, 0x48, start)) return visual_failure(failure, "unit.route_start");
     if (!visual_read(specific, 0x78, values.fade_alpha)) return visual_failure(failure, "unit.fade");
@@ -15452,15 +15491,17 @@ std::shared_ptr<const VisualAssemblyAsset> build_server_seed_assembly(
     auto assembly = std::make_shared<VisualAssemblyAsset>();
     assembly->skeleton = retained_visual_skeleton_asset(model, bones, source.mask, failure);
     if (!assembly->skeleton) { reason = "skeleton_decode"; return nullptr; }
+    // Match an engine function (first match); unnamed nodes are not bindable parts.
     std::map<std::string, std::uint32_t> nodes;
     for (std::size_t i = 0; i < assembly->skeleton->nodes.size(); ++i)
-        if (!nodes.emplace(assembly->skeleton->nodes[i].name, static_cast<std::uint32_t>(i)).second) {
-            reason = "duplicate_node";
-            return nullptr;
-        }
+        if (!assembly->skeleton->nodes[i].name.empty())
+            nodes.emplace(assembly->skeleton->nodes[i].name, static_cast<std::uint32_t>(i));
     std::vector<std::string> names = source.names;
-    if (names.empty())
-        for (const auto& node : assembly->skeleton->nodes) names.push_back(node.name);
+    if (names.empty()) {
+        std::set<std::string> listed;
+        for (const auto& node : assembly->skeleton->nodes)
+            if (!node.name.empty() && listed.insert(node.name).second) names.push_back(node.name);
+    }
     MemoryResourceArchive archive;
     if (!archive.open(model, failure)) { reason = "model_archive"; return nullptr; }
     const auto* client_world = g_visual_game_image + world_clock_contract().client_rva;
@@ -26843,6 +26884,28 @@ constexpr std::uint32_t kThumbnailReaderSiteRva = 0x2564d8;
 // mov ecx,6000h; push 7AEE78h; mov eax,[edx+98h]; mov esi,[eax+5Ch]; rep movsd
 constexpr std::array<std::uint8_t,21> kThumbnailReaderBytes{{0xb9,0x00,0x60,0x00,0x00,0x68,0x78,0xee,0x7a,0x00,
     0x8b,0x82,0x98,0x00,0x00,0x00,0x8b,0x70,0x5c,0xf3,0xa5}};
+// LiA (shipped XXXM/LiA image): Draw2D GetFromScreen 530D07 (the same blit
+// into [[surface+10h]+10h], 522D70), delete[] 530D14, Stretch(256,192) 536550
+// (ret 8) called at 530D29, Fade 534D00 (thiscall, ret) called at 530D34;
+// operator new 5FFA7B (Stretch's own allocation), delete[] 5FFAA6 (Fini
+// 530A7B, OnIdle 531CA9); the save screen's copy at 5858C3: mov ecx,6000h;
+// rep movsd, esi already [pI3D+5Ch] (5858B9: mov esi,[ecx+5Ch]).
+struct ModalBackdropContract {
+    std::uint32_t fade_call, fade, stretch_call, stretch, game_new, delete_array;
+    std::array<std::uint32_t,3> deletes;
+    std::uint32_t reader, reader_check;   // the patched mov ecx,6000h; where its proof bytes start
+    std::array<std::uint8_t,21> reader_bytes;
+    std::size_t reader_size;
+};
+const ModalBackdropContract& modal_backdrop_contract() noexcept {
+    static constexpr ModalBackdropContract base{kModalFadeCallRva,kModalFadeEntryRva,kModalStretchCallRva,
+        kModalStretchEntryRva,kGameNewEntryRva,kGameDeleteArrayEntryRva,kSmallPictureDeleteCallRvas,
+        kThumbnailReaderSiteRva,kThumbnailReaderSiteRva,kThumbnailReaderBytes,kThumbnailReaderBytes.size()};
+    static constexpr ModalBackdropContract lia{0x130d34,0x134d00,0x130d29,0x136550,0x1ffa7b,0x1ffaa6,
+        {{0x130a7b,0x130d14,0x131ca9}},0x1858c3,0x1858b9,
+        {{0x8b,0x71,0x5c,0x8b,0xbc,0x24,0xf8,0x00,0x00,0x00,0xb9,0x00,0x60,0x00,0x00,0xf3,0xa5}},17};
+    return running_game_sites().report.engine==GameEngine::lia ? lia : base;
+}
 using ModalFadeFn = void (__thiscall*)(void*);
 using ModalStretchFn = std::uint16_t* (__thiscall*)(void*, int, int);
 using GameNewFn = void* (__cdecl*)(std::size_t);
@@ -26939,22 +27002,22 @@ __declspec(naked) void hook_thumbnail_reader() {
 }
 
 bool install_modal_backdrop_hooks(std::uint8_t* image) {
-    if (!image || g_modal_backdrop_installed || !base_layout_only()) return false;
-    if (std::memcmp(image + kThumbnailReaderSiteRva, kThumbnailReaderBytes.data(), kThumbnailReaderBytes.size()) != 0)
-        return false;
+    if (!image || g_modal_backdrop_installed) return false;
+    const auto& c = modal_backdrop_contract();
+    if (std::memcmp(image + c.reader_check, c.reader_bytes.data(), c.reader_size) != 0) return false;
     g_modal_sites = {{
-        {kModalFadeCallRva, kModalFadeEntryRva, reinterpret_cast<const void*>(&hook_modal_backdrop_fade), {}},
-        {kModalStretchCallRva, kModalStretchEntryRva, reinterpret_cast<const void*>(&hook_modal_thumbnail), {}},
-        {kSmallPictureDeleteCallRvas[0], kGameDeleteArrayEntryRva, reinterpret_cast<const void*>(&hook_small_picture_delete), {}},
-        {kSmallPictureDeleteCallRvas[1], kGameDeleteArrayEntryRva, reinterpret_cast<const void*>(&hook_small_picture_delete), {}},
-        {kSmallPictureDeleteCallRvas[2], kGameDeleteArrayEntryRva, reinterpret_cast<const void*>(&hook_small_picture_delete), {}},
-        {kThumbnailReaderSiteRva, 0, reinterpret_cast<const void*>(&hook_thumbnail_reader), {}}}};
+        {c.fade_call, c.fade, reinterpret_cast<const void*>(&hook_modal_backdrop_fade), {}},
+        {c.stretch_call, c.stretch, reinterpret_cast<const void*>(&hook_modal_thumbnail), {}},
+        {c.deletes[0], c.delete_array, reinterpret_cast<const void*>(&hook_small_picture_delete), {}},
+        {c.deletes[1], c.delete_array, reinterpret_cast<const void*>(&hook_small_picture_delete), {}},
+        {c.deletes[2], c.delete_array, reinterpret_cast<const void*>(&hook_small_picture_delete), {}},
+        {c.reader, 0, reinterpret_cast<const void*>(&hook_thumbnail_reader), {}}}};
     for (const auto& site : g_modal_sites)
         if (site.target_rva && !relative_call_targets(image + site.rva, image + site.target_rva)) return false;
-    g_modal_fade = reinterpret_cast<ModalFadeFn>(image + kModalFadeEntryRva);
-    g_modal_stretch = reinterpret_cast<ModalStretchFn>(image + kModalStretchEntryRva);
-    g_game_new = reinterpret_cast<GameNewFn>(image + kGameNewEntryRva);
-    g_game_delete_array = reinterpret_cast<GameDeleteFn>(image + kGameDeleteArrayEntryRva);
+    g_modal_fade = reinterpret_cast<ModalFadeFn>(image + c.fade);
+    g_modal_stretch = reinterpret_cast<ModalStretchFn>(image + c.stretch);
+    g_game_new = reinterpret_cast<GameNewFn>(image + c.game_new);
+    g_game_delete_array = reinterpret_cast<GameDeleteFn>(image + c.delete_array);
     for (std::size_t i = 0; i < g_modal_sites.size(); ++i) {
         auto& site = g_modal_sites[i];
         auto* call = image + site.rva;
@@ -27004,12 +27067,21 @@ bool uninstall_modal_backdrop_hooks(std::uint8_t* image) {
 constexpr std::uint32_t kQuickSaveAutoBranchRva = 0x25715c;
 constexpr std::array<std::uint8_t,13> kQuickSaveAutoBranchBytes{{0x84,0xdb,0x74,0x09,0xb2,0x01,0x32,0xc9,
     0xe8,0xa7,0x0e,0xe0,0xff}};
+// LiA QuickSave: the same branch at 581A30 (DrawFrame 432740).
+struct QuickSaveFrameContract { std::uint32_t rva; std::array<std::uint8_t,13> bytes; };
+const QuickSaveFrameContract& quick_save_frame_contract() noexcept {
+    static constexpr QuickSaveFrameContract base{kQuickSaveAutoBranchRva,kQuickSaveAutoBranchBytes};
+    static constexpr QuickSaveFrameContract lia{0x181a30,{{0x84,0xdb,0x74,0x09,0xb2,0x01,0x32,0xc9,
+        0xe8,0x03,0x0d,0xeb,0xff}}};
+    return running_game_sites().report.engine==GameEngine::lia ? lia : base;
+}
 bool g_quick_save_frame_installed = false;
 
 bool install_quick_save_frame(std::uint8_t* image) {
     if (!image || g_quick_save_frame_installed) return false;
-    auto* site = image + kQuickSaveAutoBranchRva;
-    if (std::memcmp(site, kQuickSaveAutoBranchBytes.data(), kQuickSaveAutoBranchBytes.size()) != 0) return false;
+    const auto& c = quick_save_frame_contract();
+    auto* site = image + c.rva;
+    if (std::memcmp(site, c.bytes.data(), c.bytes.size()) != 0) return false;
     DWORD protection = 0;
     if (!VirtualProtect(site + 2, 2, PAGE_EXECUTE_READWRITE, &protection)) return false;
     site[2] = 0x90; site[3] = 0x90;
@@ -27022,12 +27094,13 @@ bool install_quick_save_frame(std::uint8_t* image) {
 
 bool uninstall_quick_save_frame(std::uint8_t* image) {
     if (!image || !g_quick_save_frame_installed) return true;
-    auto* site = image + kQuickSaveAutoBranchRva;
+    const auto& c = quick_save_frame_contract();
+    auto* site = image + c.rva;
     g_quick_save_frame_installed = false;
     if (site[2] != 0x90 || site[3] != 0x90) return false;  // a foreign owner now holds the branch; leave it
     DWORD protection = 0;
     if (!VirtualProtect(site + 2, 2, PAGE_EXECUTE_READWRITE, &protection)) return false;
-    site[2] = kQuickSaveAutoBranchBytes[2]; site[3] = kQuickSaveAutoBranchBytes[3];
+    site[2] = c.bytes[2]; site[3] = c.bytes[3];
     DWORD ignored = 0;
     VirtualProtect(site + 2, 2, protection, &ignored);
     FlushInstructionCache(GetCurrentProcess(), site + 2, 2);
@@ -27610,6 +27683,66 @@ bool uninstall_world_teardown_fix(std::uint8_t* image) noexcept {
     return true;
 }
 
+// LiA (stock game.exe C7B085C1 and XXXM.exe): the skeleton node bone loader
+// (0x4FE9D0) leaves the node's bone vector ([esi+0x5C..+0x64]) uninitialised when a node has
+// no .bon entry (e.g. XXX-MOD unhufe/rh3.arrow00). Uninitialised NaN leftovers
+// bypass RecalcBBox's 0x4F4B80 |cp|^2 > 1e8 guard and poison the unit's picking
+// bounding box. Both success paths (0x4FEB2C, 0x4FEB3F) jump to the shared
+// epilogue at 0x4FEB43, while the missing-bone failure path hits 0x4FEB41
+// (xor eax, eax) and falls into 0x4FEB43 with eax == 0 and esi == node.
+// Detour 0x4FEB43 (5 bytes: 8B 4C 24 20 5F; resume 0x4FEB48) and zero
+// [esi+0x5C..+0x64] only when eax == 0.
+constexpr std::uint32_t kLiaLoadBoneCheckRva = 0x000feb3a;
+constexpr std::uint32_t kLiaLoadBoneSiteRva = 0x000feb43;
+constexpr std::size_t kLiaLoadBoneSiteBytes = 5;
+constexpr std::array<std::uint8_t, 15> kLiaLoadBoneExpectedBytes{{
+    0xb8, 0x01, 0x00, 0x00, 0x00, 0xeb, 0x02, 0x33, 0xc0, 0x8b, 0x4c, 0x24, 0x20, 0x5f, 0x5e}};
+bool g_lia_missing_bone_hook_installed = false;
+std::array<std::uint8_t, kLiaLoadBoneSiteBytes> g_lia_missing_bone_site_original{};
+void* g_lia_missing_bone_resume = nullptr;
+
+extern "C" __declspec(naked) void hook_lia_missing_bone_zero() {
+    __asm {
+        test eax, eax
+        jnz done
+        test esi, esi
+        jz done
+        mov dword ptr [esi + 0x5c], 0
+        mov dword ptr [esi + 0x60], 0
+        mov dword ptr [esi + 0x64], 0
+    done:
+        mov ecx, dword ptr [esp + 0x20]
+        pop edi
+        jmp dword ptr [g_lia_missing_bone_resume]
+    }
+}
+
+const char* install_lia_missing_bone_fix(std::uint8_t* image) noexcept {
+    if (running_game_sites().report.engine != GameEngine::lia) return nullptr;
+    if (!image || g_lia_missing_bone_hook_installed) return "unavailable";
+    if (!exact_span(image, kLiaLoadBoneCheckRva, kLiaLoadBoneExpectedBytes))
+        return "site_bytes_mismatch";
+    auto* site = image + kLiaLoadBoneSiteRva;
+    std::memcpy(g_lia_missing_bone_site_original.data(), site, kLiaLoadBoneSiteBytes);
+    g_lia_missing_bone_resume = site + kLiaLoadBoneSiteBytes;
+    if (!patch_window_code(site, reinterpret_cast<const void*>(&hook_lia_missing_bone_zero), false))
+        return "patch_failed";
+    g_lia_missing_bone_hook_installed = true;
+    return nullptr;
+}
+
+bool uninstall_lia_missing_bone_fix(std::uint8_t* image) noexcept {
+    if (!g_lia_missing_bone_hook_installed) return true;
+    if (!image) return false;
+    if (!restore_forwarding_hook(image + kLiaLoadBoneSiteRva, g_lia_missing_bone_site_original.data(),
+            kLiaLoadBoneSiteBytes, reinterpret_cast<const void*>(&hook_lia_missing_bone_zero),
+            false, "lia_missing_bone.site"))
+        return false;
+    g_lia_missing_bone_hook_installed = false;
+    g_lia_missing_bone_resume = nullptr;
+    return true;
+}
+
 bool install_owned_sky_hook(std::uint8_t* image) {
     const auto& environment=world_environment_contract();
     g_owned_sky_gate_valid=exact_span(image,environment.sky_gate,environment.sky_gate_stock);
@@ -27846,21 +27979,39 @@ BOOL __fastcall hook_particle_source_draw(void* self, void*, void* renderer) {
     return result;
 }
 
+// LiA: the same call at 45B78E (57 8B CE call the particle draw call 457BE0, thiscall,
+// ret 4; test eax,eax); its create switch reads the type at +10h (45833E).
+struct ParticleSourceContract {
+    std::uint32_t call, draw, create;
+    std::array<std::uint8_t,10> call_bytes;   // from call-3
+    std::array<std::uint8_t,11> create_bytes;
+    std::size_t create_size;
+};
+const ParticleSourceContract& particle_source_contract() noexcept {
+    static constexpr ParticleSourceContract base{kParticleSourceCallRva,kParticleSourceDrawRva,0x000855a3,
+        {{0x57,0x8b,0xce,0xe8,0xe5,0xeb,0xff,0xff,0x85,0xc0}},{{0x8b,0x73,0x10,0xbd,0x01,0x00,0x00,0x00}},8};
+    static constexpr ParticleSourceContract lia{0x0005b78e,0x00057be0,0x0005833e,
+        {{0x57,0x8b,0xce,0xe8,0x4d,0xc4,0xff,0xff,0x85,0xc0}},
+        {{0x8b,0x4f,0x10,0x83,0xe0,0xe7,0xbe,0x01,0x00,0x00,0x00}},11};
+    return running_game_sites().report.engine==GameEngine::lia ? lia : base;
+}
+
 bool install_particle_source_hook(std::uint8_t* image) noexcept {
-    if (!image || running_game_sites().report.engine != GameEngine::base) return false;
-    auto* call = image + kParticleSourceCallRva;
+    if (!image) return false;
+    const auto& c = particle_source_contract();
+    auto* call = image + c.call;
     const auto hook = reinterpret_cast<const void*>(&hook_particle_source_draw);
     if (g_particle_source_draw) return relative_call_targets(call, hook);
     // The call's own bytes prove it still targets the particle draw call. Its entry is
     // not checked: the Dejavu addon detours that entry (power-hit particles),
     // and the hook calls through whatever sits there, so both coexist.
-    if (!signature(call - 3, {0x57,0x8b,0xce,0xe8,0xe5,0xeb,0xff,0xff,0x85,0xc0}) ||
-        !signature(image + 0x000855a3, {0x8b,0x73,0x10,0xbd,0x01,0x00,0x00,0x00}) ||
+    if (std::memcmp(call - 3, c.call_bytes.data(), c.call_bytes.size()) != 0 ||
+        std::memcmp(image + c.create, c.create_bytes.data(), c.create_size) != 0 ||
         !relative_call_fits(call, hook)) return false;
     DWORD protection = 0;
     if (!VirtualProtect(call, 5, PAGE_EXECUTE_READWRITE, &protection)) return false;
     std::memcpy(g_particle_source_call_original.data(), call, 5);
-    g_particle_source_draw = reinterpret_cast<ParticleSourceDrawFn>(image + kParticleSourceDrawRva);
+    g_particle_source_draw = reinterpret_cast<ParticleSourceDrawFn>(image + c.draw);
     const bool wrote = write_relative_call(call, hook);
     DWORD ignored = 0;
     VirtualProtect(call, 5, protection, &ignored);
@@ -27871,7 +28022,7 @@ bool install_particle_source_hook(std::uint8_t* image) noexcept {
 
 bool uninstall_particle_source_hook(std::uint8_t* image) noexcept {
     if (!g_particle_source_draw) return true;
-    if (!image || !restore_forwarding_hook(image + kParticleSourceCallRva,
+    if (!image || !restore_forwarding_hook(image + particle_source_contract().call,
         g_particle_source_call_original.data(), 5,
         reinterpret_cast<const void*>(&hook_particle_source_draw), true, "particles.source_call")) return false;
     g_particle_source_draw = nullptr;
@@ -28497,8 +28648,11 @@ bool uninstall_game_print_hooks(std::uint8_t* image) noexcept {
 // (the ground-mark pass, as a print list's mesh) and flushes it at once.
 // game.exe's own callers (the print lists' and the selection marker's calls
 // reach their own hooks first; 0x0051E19B) keep the stock body or the chain
-// that held the entry. Base engine only (the LiA entry is not verified).
+// that held the entry.
 constexpr std::array<std::uint8_t, 6> kD3DRenderPrologue{{0x55,0x8b,0xec,0x83,0xec,0x24}}; // push ebp; mov ebp,esp; sub esp,24h
+// LiA Render 486530 (the print list's own call target; ret 24h):
+// sub esp,14h; mov eax,[esp+2Ch] - position independent, copied whole.
+constexpr std::array<std::uint8_t, 7> kLiaD3DRenderPrologue{{0x83,0xec,0x14,0x8b,0x44,0x24,0x2c}};
 using GameRenderFn = int (__thiscall*)(void*, const float*, const float*, std::int32_t, const WORD*, std::int32_t,
                                        std::uint32_t, std::uint32_t, const void*, float);
 bool g_game_render_entry_installed = false;
@@ -28536,13 +28690,16 @@ int __fastcall hook_game_render_entry(void* d3d, void*, const float* plots, cons
 // becomes the continuation); the print hooks must be in (their sink).
 bool install_game_render_entry_hook(std::uint8_t* image) noexcept {
     if (g_game_render_entry_installed) return true;
-    if (!g_game_prints_installed || running_game_sites().report.engine == GameEngine::lia) return false;
+    if (!g_game_prints_installed) return false;
+    const bool lia = running_game_sites().report.engine == GameEngine::lia;
+    const std::uint8_t* const prologue = lia ? kLiaD3DRenderPrologue.data() : kD3DRenderPrologue.data();
+    const std::size_t prologue_size = lia ? kLiaD3DRenderPrologue.size() : kD3DRenderPrologue.size();
     std::uint8_t* const entry = image + game_print_contract().mesh;
-    const auto owner = resolve_hook_entry(entry, kD3DRenderPrologue.data(), kD3DRenderPrologue.size(), 5);
+    const auto owner = resolve_hook_entry(entry, prologue, prologue_size, 5);
     if (owner.owner == EntryOwner::rejected) return false;
     std::uint8_t* trampoline = nullptr;
     if (owner.owner == EntryOwner::stock) {
-        trampoline = make_hud_visual_trampoline(entry, kD3DRenderPrologue.size());
+        trampoline = make_hud_visual_trampoline(entry, prologue_size);
         if (!trampoline) return false;
     }
     std::memcpy(g_game_render_entry_original.data(), entry, 5);
@@ -30316,6 +30473,12 @@ bool EngineBridge::install() {
             reinterpret_cast<std::uint8_t*>(image_));
         report(teardown_failure ? "world_teardown_fix_inactive" : "world_teardown_fix_installed",
                teardown_failure ? teardown_failure : "verified_figure_manager_delete_site");
+        if (running_game_sites().report.engine == GameEngine::lia) {
+            const char* missing_bone_failure = install_lia_missing_bone_fix(
+                reinterpret_cast<std::uint8_t*>(image_));
+            report(missing_bone_failure ? "lia_missing_bone_fix_inactive" : "lia_missing_bone_fix_installed",
+                   missing_bone_failure ? missing_bone_failure : "verified_load_animation_node_bone_epilogue");
+        }
         const bool stock_shadows_suppressed = install_stock_shadow_suppression(
             reinterpret_cast<std::uint8_t*>(image_));
         report(stock_shadows_suppressed ? "stock_shadows_suppressed" :
@@ -30349,6 +30512,7 @@ bool EngineBridge::uninstall() {
     }
     restored &= uninstall_stock_shadow_suppression(image);
     restored &= uninstall_save_id_clash_check(image);
+    restored &= uninstall_lia_missing_bone_fix(image);
     restored &= uninstall_world_teardown_fix(image);
     restored &= uninstall_window_membership_hooks(image);
     restored &= uninstall_visual_publication_hooks();

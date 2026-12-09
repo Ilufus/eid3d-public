@@ -5792,15 +5792,16 @@ static bool fg_camera(const float* clip_to_world,const float* world_to_clip,x64r
 
 // One generated frame between the previous real frame and this one: the
 // frame image (world and interface) as the backbuffer, the HUD-less copy,
-// and the upscaler's render-size world depth and motion (camera and object
-// motion, current to previous, in render pixels: DLSS-FG guide, scale 1).
-// Recorded before the frame image is composited. False: none this present.
+// the world depth copied when the upscaler ran (fg_depth) and its motion
+// (camera and object motion, current to previous, in render pixels:
+// DLSS-FG guide, scale 1). Recorded before the frame image is composited.
+// False: none this present.
 bool Renderer::evaluate_frame_generation_d3d12() noexcept{
  D3D12Texture* const frame=d3d12_->frame_image_texture();
  D3D12Texture* const output=d3d12_->generated_image();
  const char* const skipped=fg_not_game_frame_?"not a game frame (fg_game_frame)":fg_low_rate_?kFgLowRate:!d3d12_->frame_generation_active(1)||!frame||!output?"the presenter is not in this mode yet":
   !hudless_this_present_||!hudless_d3d12_?"no HUD-less copy this present":!fg_upscaler_valid_?"no upscaler camera frame this present (no scene camera or the upscaler did not run)":
-  !world_d3d12_||!upscale12_.motion?"no world depth or upscaler motion":nullptr;
+  !upscale12_.fg_depth||!upscale12_.motion?"no world depth copy or upscaler motion":nullptr;
  note_frame_generation(skipped);
  if(skipped){fg_previous_generated_=false;return false;}
  x64remote::DlssgEvaluate e{};
@@ -5820,7 +5821,7 @@ bool Renderer::evaluate_frame_generation_d3d12() noexcept{
  e.depth_inverted=false;
  transition_profile_pass("fg_dlssg");
  d3d12_->clear_slots();
- const D3D12Frame::ExternalUse uses[5]={{frame,false,false},{world_d3d12_.get(),true,false},{upscale12_.motion.get(),false,false},
+ const D3D12Frame::ExternalUse uses[5]={{frame,false,false},{upscale12_.fg_depth.get(),false,false},{upscale12_.motion.get(),false,false},
                                         {hudless_d3d12_.get(),false,false},{output,false,true}};
  const bool first=!fg_previous_generated_&&!fg_stats_tick_;
  const HRESULT hr=d3d12_->record_external("dlss-g",uses,5,[&](ID3D12GraphicsCommandList* list,ID3D12Resource* const* resources){
@@ -5936,7 +5937,7 @@ void Renderer::frame_generation_off(int mode,const char* reason) noexcept{
 bool Renderer::prepare_fsr_frame_generation_d3d12() noexcept{
  const char* const skipped=fg_not_game_frame_?"not a game frame (fg_game_frame)":fg_low_rate_?kFgLowRate:!d3d12_->frame_generation_active(2)?"the presenter is not in this mode yet":
   !hudless_this_present_||!hudless_d3d12_?"no HUD-less copy this present":!fg_upscaler_valid_?"no upscaler camera frame this present (no scene camera or the upscaler did not run)":
-  !world_d3d12_||!upscale12_.motion?"no world depth or upscaler motion":nullptr;
+  !upscale12_.fg_depth||!upscale12_.motion?"no world depth copy or upscaler motion":nullptr;
  note_frame_generation(skipped);
  if(skipped){fg_previous_generated_=false;return false;}
  x64remote::DlssgEvaluate e{};
@@ -7369,8 +7370,9 @@ HRESULT Renderer::flush_native_d3d12(unsigned layout_slot){
    // and 4, unblended like the old separate draw: opaque and cutout batches
    // only); b11: the previous clip, the jitter, the render size and the sway
    // clocks; t46: last frame's world vertices.
+   const bool state_blends=fixed_blend_desc(state.blend).RenderTarget[0].BlendEnable!=FALSE;
    const bool object_motion=(batch.posed||batch.swaying)&&bucket.opacity!=NativeOpacityClass::ordered&&
-    !state.custom_blend.custom&&!fixed_blend_desc(state.blend).RenderTarget[0].BlendEnable&&
+    !state.custom_blend.custom&&
     motion_vs&&motion_object_ps&&motion_masked_ps&&object_motion_ready_d3d12();
    const ShaderProgram* instance_ps=nullptr;const ShaderProgram* instance_vs=nullptr;
    const ShaderProgram* instance_twins[4]{};UINT instance_twin_count=0;
@@ -7416,11 +7418,15 @@ HRESULT Renderer::flush_native_d3d12(unsigned layout_slot){
     instance_ps?*instance_ps:object_motion?(masked?*motion_masked_ps:*motion_object_ps):masked?*masked_object_ps:object_ps?*object_ps:programs[1];
    const ShaderProgram* const guide_ps=guide_twin(batch_ps,bucket,state,true);
    // Symptom this rule answers: the player's unit, drawn with its blend on,
-   // wrote no guides: the traced passes and Ray Reconstruction read the
-   // ground behind it at its pixels (rt_term_view 1 showed terrain there).
-   D3D12NativeState guide_state=state;
-   if(guide_ps&&fixed_blend_desc(state.blend).RenderTarget[0].BlendEnable){
-    guide_state.custom_blend.custom=D3D12NativeState::kCustomGuideTargetsOpaque;
+   // wrote no guides and no object motion: Ray Reconstruction read the ground
+   // behind it and camera rotation smeared its moving outline. Keep targets
+   // 3-4 (motion) and 5-7 (guides) unblended while target 0 keeps state.blend.
+   D3D12NativeState draw_state=state;
+   if(object_motion&&state_blends)
+    draw_state.custom_blend.custom|=D3D12NativeState::kCustomMotionTargetsOpaque;
+   D3D12NativeState guide_state=draw_state;
+   if(guide_ps&&state_blends){
+    guide_state.custom_blend.custom|=D3D12NativeState::kCustomGuideTargetsOpaque;
     d3d12_->count("world batches with their guides unblended (the state blends)");
    }
    if(object_motion||guide_ps)bind_world_targets_d3d12(world_history_bound12_,object_motion,guide_ps!=nullptr);
@@ -7452,7 +7458,7 @@ HRESULT Renderer::flush_native_d3d12(unsigned layout_slot){
     if(const auto found=native12_.guide_twins.find(instance_twins[variant]);found!=native12_.guide_twins.end())guide_variants[guide_variant_count++]=found->second;
    if(guide_ps){if(guide_variant_count)d3d12_->set_pixel_twins(guide_variants,guide_variant_count);}
    else if(instance_twin_count)d3d12_->set_pixel_twins(instance_twins,instance_twin_count);
-   hr=guide_ps?batch_draw(*guide_ps,guide_state):batch_draw(batch_ps,state);
+   hr=guide_ps?batch_draw(*guide_ps,guide_state):batch_draw(batch_ps,draw_state);
    d3d12_->set_pixel_twins(nullptr,0);
    if(guide_ps)twin_lamps(false);
    if(guide_ps&&hr==S_FALSE){
@@ -7460,7 +7466,7 @@ HRESULT Renderer::flush_native_d3d12(unsigned layout_slot){
     // with its own program and without its guides (counted, never hidden).
     bind_world_targets_d3d12(world_history_bound12_,object_motion);
     if(instance_twin_count)d3d12_->set_pixel_twins(instance_twins,instance_twin_count);
-    hr=batch_draw(batch_ps,state);
+    hr=batch_draw(batch_ps,draw_state);
     d3d12_->set_pixel_twins(nullptr,0);
     d3d12_->count("world batches without Ray Reconstruction guides (twin pipeline not ready)");
    }else if(guide_ps&&hr==S_OK)d3d12_->count("world batches with their Ray Reconstruction guides");
@@ -8534,6 +8540,32 @@ void Renderer::camera_motion_d3d12(const float clip_to_world[16],const float pre
   const float zero[4]{};d3d12_->clear_texture(*up.motion,zero);
   d3d12_->omit("upscaler camera motion (pipeline not ready)",false);
  }
+}
+
+// Frame generation's depth: an R32_FLOAT copy of the world depth, taken
+// with the upscaler's motion while the world depth is still this frame's.
+// The interface pass's depth clear reaches the world depth before the
+// present (renderer_frame.cpp clear), so DLSS-FG must not read the world
+// depth itself at its evaluate. False: no copy (no generated frame).
+bool Renderer::copy_frame_generation_depth_d3d12() noexcept{
+ auto& post=post12_;auto& up=upscale12_;
+ if(post.programs.empty())SceneComposite::shader_programs(post.programs);
+ if(post.programs.size()<14){d3d12_->omit("frame generation depth copy (program missing)",false);return false;}
+ if(!up.fg_depth||!d3d12_->texture_matches(*up.fg_depth,width_,height_,DXGI_FORMAT_R32_FLOAT)){
+  up.fg_depth.reset();
+  if(FAILED(d3d12_->create_target(width_,height_,up.fg_depth,DXGI_FORMAT_R32_FLOAT,DXGI_FORMAT_UNKNOWN))){
+   up.fg_depth.reset();d3d12_->omit("frame generation depth copy (texture creation failed)",false);return false;
+  }
+ }
+ {const float metrics[4]={1.f/float(width_),1.f/float(height_),float(width_),float(height_)};
+  d3d12_->clear_slots();
+  d3d12_->set_constants(0,metrics,sizeof(metrics));
+  d3d12_->set_depth_resource(3,world_d3d12_.get());
+  d3d12_->set_target(up.fg_depth.get());
+  const HRESULT copied=d3d12_->draw(post.programs[0],post.programs[13],post_state(false,false),nullptr,3);
+  d3d12_->clear_slots();d3d12_->set_target(nullptr);
+  if(copied!=S_OK){d3d12_->omit("frame generation depth copy (pipeline not ready)",false);return false;}}
+ return true;
 }
 
 // SceneComposite::dlss_present on D3D12: the upscaled image to the back

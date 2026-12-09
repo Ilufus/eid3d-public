@@ -1041,6 +1041,11 @@ struct NativePreparedPartValues {
     std::uint32_t specular_enable = 0,ordering = 0;
 };
 static_assert(sizeof(NativePreparedPartValues)==80,"Compact owned material values");
+// SPECULARENABLE value of an owned effect colour carried in the specular
+// channel (the stun pulse): added in full, never reduced by the material
+// profile as the game's per-vertex specular is.
+constexpr std::uint32_t native_effect_specular_enable = 2;
+
 
 struct NativePreparedPartSubmission {
     const NativeGeometryView* source = nullptr;

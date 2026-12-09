@@ -249,7 +249,52 @@ constexpr std::uintptr_t kLiaGetServerPlayerRva = 0x000e6c40;
 constexpr std::uint8_t kLiaGetServerPlayerStock[] = {
     0x6a,0xff,0x68,0x38,0x1d,0x61,0x00,0x64,0xa1,0x00,0x00,0x00,0x00,0x50,0x64,0x89,0x25,0x00,0x00,0x00,
     0x00,0x83,0xec,0x08};
+// LiA camera (C7B085C1), at the same CCamera layout as base (flags +08,
+// anchor +E0, anchor height +EC, distance +F0, rotation +F4, pitch +104,
+// carrier +11C); each entry's leading bytes are checked before use:
+//  - 0040FEC0 SetCameraAs: base 00411470's body (distance +F0, pitch +104).
+//  - 0040F9D0 SetCarrier: base 0040D420's body (carrier +11C, -1 detaches).
+//  - 00410720 SetAnchorPoint: anchor +E0, then fld [esp+14]; fadd [esi+EC];
+//    fstp [esi+E8] (00410780) as base 0040F620.
+//  - 004116B0 InitRotate: base 004109E0's body (rotation +F4).
+//  - The minimap jump (00567F73..00567FC5) does flags(+08) &= ~8,
+//    SetCarrier(-1) and SetAnchorPoint on ECX=00673920, the camera (as base
+//    006453B8 on 0079B2A8).
+//  - The current map: [006A2B58] = world client 006A29D8 + 180 (base 007AF738
+//    = 007AF5B8 + 180), width +10C and height +110 as floats; LiA's
+//    MoveAnchorXY (004107A0, 004107DF) clamps the anchor to them minus 1.
+constexpr std::uintptr_t kLiaSetCameraAsRva = 0x0000fec0, kLiaSetCarrierRva = 0x0000f9d0,
+                         kLiaSetAnchorPointRva = 0x00010720, kLiaInitRotateRva = 0x000116b0,
+                         kLiaMinimapJumpRva = 0x00167f73, kLiaCurrentMapRva = 0x002a2b58,
+                         kLiaMapWidthSiteRva = 0x000107a0, kLiaMapHeightSiteRva = 0x000107df;
+// LiA clock: AdjustLightingWithTime (004D7480, called with ECX=006A29D8 at
+// 005902E1) computes the hour from ticks(+64) * scale(+20) + modifier(+1C)
+// at 004D74A5, as base 00566386.
+constexpr std::uintptr_t kLiaHourSiteRva = 0x000d74a5, kLiaLightingCallRva = 0x001902e1;
+// LiA pause: 004DD5C0 MOV ECX,006A29D8; JMP 004CEA30, the client's combat
+// pause (base 00578D30 -> 00566330): MOV ECX,[ECX+20C]; MOV ECX,[ECX+20];
+// JMP, the argument passed through. The flags: 004DD5D0 MOV AL,[006A2A44]
+// (client +6C) and 004DD5A0 MOV AL,[006A3444] (server 006A33D8 +6C), as
+// base 00578D50 / 00578D00. None reads ECX.
+constexpr std::uintptr_t kLiaMissionPauseRva = 0x000dd5c0, kLiaCombatPauseRva = 0x000cea30,
+                         kLiaIsMissionPauseRva = 0x000dd5d0, kLiaIsServerPauseRva = 0x000dd5a0;
+
 bool lia_harness() noexcept { return running_game_sites().report.engine == GameEngine::lia; }
+
+// The camera, world client and pause entries of the running game.
+struct GameCameraSites {
+    std::uintptr_t camera, world, set_camera_as, set_carrier, set_anchor, init_rotate, current_map;
+    std::uintptr_t set_pause, is_mission_pause, is_server_pause, pause_this;
+};
+const GameCameraSites& game_camera() noexcept {
+    static constexpr GameCameraSites base{kCameraRva, kWorldClientRva, kSetCameraAsRva, kSetCarrierRva,
+        kSetAnchorPointRva, kInitRotateRva, kCurrentMapRva,
+        kMissionPauseRva, kIsMissionPauseRva, kIsServerPauseRva, kInterfaceRva};
+    static constexpr GameCameraSites lia{kLiaCameraRva, kLiaWorldClientRva, kLiaSetCameraAsRva, kLiaSetCarrierRva,
+        kLiaSetAnchorPointRva, kLiaInitRotateRva, kLiaCurrentMapRva,
+        kLiaMissionPauseRva, kLiaIsMissionPauseRva, kLiaIsServerPauseRva, kLiaWorldClientRva};
+    return lia_harness() ? lia : base;
+}
 std::uintptr_t connector_rva() noexcept { return lia_harness() ? kLiaConnectorRva : 0x003afe20; }
 
 using SetCameraAsFn = void(__thiscall*)(void*, const float*);
@@ -288,6 +333,7 @@ struct State {
     bool world_ok = false;
     std::string world_detail;
     std::string saves_error, load_error, console_error, pause_error, god_error, interface_error, menu_error;
+    std::string camera_error, clock_error; // camera / clock verbs: empty when their sites are verified
     const char* const* save_path_cell = nullptr;
     bool load_waiting = false;
     HarnessLoadWait load_wait;
@@ -346,7 +392,37 @@ void initialize_game_commands(State& s) {
     if (lia_harness()) {
         const auto same = [&s](std::uintptr_t rva, const std::uint8_t* bytes, std::size_t size) {
             return std::memcmp(s.image + rva, bytes, size) == 0; };
-        s.pause_error = s.menu_error = "not ported on LiA";
+        s.menu_error = "not ported on LiA";
+        // camera, clock and pause (constants above): the first differing site.
+        const auto first_error = [](std::initializer_list<std::string> errors) {
+            for (const auto& error : errors) if (!error.empty()) return error;
+            return std::string();
+        };
+        s.camera_error = first_error({
+            entry_error(s, kLiaSetCameraAsRva, {0x8b,0x44,0x24,0x04,0x8b,0x10,0x89,0x91,0xf0,0x00,0x00,0x00,
+                                                0x8b,0x40,0x14,0x89,0x81,0x04,0x01,0x00,0x00}),
+            entry_error(s, kLiaSetCarrierRva, {0x8b,0x44,0x24,0x04,0x83,0xf8,0xff,0x89,0x81,0x1c,0x01,0x00,0x00,0x74,0x3e}),
+            entry_error(s, kLiaSetAnchorPointRva, {0x8b,0x44,0x24,0x04,0x83,0xec,0x08,0x56,0x57,0x8b,0xf1,0x8b,0xd0,
+                                                   0x8b,0x3a,0x8d,0x8e,0xe0,0x00,0x00,0x00,0x89,0x39}),
+            entry_error(s, kLiaSetAnchorPointRva + 0x5c, {0xd9,0x44,0x24,0x14,0xd8,0x86,0xec,0x00,0x00,0x00,0x5f,
+                                                          0xd9,0x9e,0xe8,0x00,0x00,0x00}),
+            entry_error(s, kLiaInitRotateRva, {0x83,0xec,0x0c,0x8b,0x44,0x24,0x10,0x56,0x8b,0xf1,0x50,0x8d,0x4c,0x24,
+                                               0x08,0x51,0x8d,0x8e,0xf4,0x00,0x00,0x00}),
+            entry_error(s, kLiaMinimapJumpRva, {0x8b,0x3d,0x28,0x39,0x67,0x00,0x83,0xe7,0xf7,0x6a,0xff,0xb9,0x20,0x39,
+                                                0x67,0x00,0x89,0x3d,0x28,0x39,0x67,0x00,0xe8}),
+            entry_error(s, kLiaMapWidthSiteRva, {0xa1,0x58,0x2b,0x6a,0x00,0xd9,0x80,0x0c,0x01,0x00,0x00}),
+            entry_error(s, kLiaMapHeightSiteRva, {0x8b,0x0d,0x58,0x2b,0x6a,0x00,0xd9,0x81,0x10,0x01,0x00,0x00})});
+        s.clock_error = first_error({
+            entry_error(s, kLiaHourSiteRva, {0xdb,0x46,0x64,0x83,0xbe,0xe0,0x06,0x00,0x00,0x01,0xd8,0x4e,0x20,0xd8,0x46,0x1c}),
+            entry_error(s, kLiaLightingCallRva, {0xb9,0xd8,0x29,0x6a,0x00,0xe8,0x95,0x71,0xf4,0xff})});
+        s.pause_error = first_error({
+            entry_error(s, kLiaMissionPauseRva, {0xb9,0xd8,0x29,0x6a,0x00,0xe9,0x66,0x14,0xff,0xff}),
+            entry_error(s, kLiaCombatPauseRva, {0x8b,0x89,0x0c,0x02,0x00,0x00,0x8b,0x49,0x20,0xe9}),
+            entry_error(s, kLiaIsMissionPauseRva, {0xa0,0x44,0x2a,0x6a,0x00,0xc3}),
+            entry_error(s, kLiaIsServerPauseRva, {0xa0,0x44,0x34,0x6a,0x00,0xc3})});
+        if (!s.camera_error.empty()) s.camera_error = "LiA camera: " + s.camera_error;
+        if (!s.clock_error.empty()) s.clock_error = "LiA clock: " + s.clock_error;
+        if (!s.pause_error.empty()) s.pause_error = "LiA pause: " + s.pause_error;
         s.god_error = same(kLiaGodModeScriptRva, kLiaGodModeScriptStock, sizeof(kLiaGodModeScriptStock)) &&
                       same(kLiaGetServerPlayerRva, kLiaGetServerPlayerStock, sizeof(kLiaGetServerPlayerStock))
             ? "" : "LiA god mode sites differ";
@@ -372,6 +448,7 @@ void initialize_game_commands(State& s) {
             ? "LiA console entry bytes differ" : "";
         return;
     }
+    s.camera_error = s.clock_error = s.game_verified ? "" : "unsupported game image";
     if (!game_sites_ok(GameSiteGroup::harness)) {
         s.saves_error = s.load_error = s.console_error = s.pause_error = s.god_error =
             s.interface_error = s.menu_error = "harness site bytes differ in game.exe";
@@ -944,8 +1021,8 @@ void load_commands() {
 
 std::string camera_state() {
     State& s = state();
-    std::uint8_t* camera = s.image + kCameraRva;
-    std::uint8_t* world = s.image + kWorldClientRva;
+    std::uint8_t* camera = s.image + game_camera().camera;
+    std::uint8_t* world = s.image + game_camera().world;
     const float* q = &field<float>(camera, kCameraRotation);
     const float yaw = 2.0f * std::atan2(q[3], q[0]) * 180.0f / kPi;
     return text_of("camera %.3f %.3f %.3f %.3f %.3f anchor_z=%.3f hour=%.3f clock=%s",
@@ -1214,7 +1291,7 @@ std::string screen_stack_text() {
 // Empty when (x, y) is a stop the game's own camera can reach; "-" (NaN)
 // keeps the current coordinate and is not checked.
 std::string camera_off_map(float x, float y) {
-    std::uint8_t* map = field<std::uint8_t*>(state().image, kCurrentMapRva);
+    std::uint8_t* map = field<std::uint8_t*>(state().image, game_camera().current_map);
     if (!map) return "camera: no current map";
     const float width = field<float>(map, kMapWidth), height = field<float>(map, kMapHeight);
     const bool outside = (!std::isnan(x) && !(x >= 0.0f && x <= width - 1.0f)) ||
@@ -1224,7 +1301,7 @@ std::string camera_off_map(float x, float y) {
 
 void apply_camera(const HarnessCommand& command) {
     State& s = state();
-    std::uint8_t* camera = s.image + kCameraRva;
+    std::uint8_t* camera = s.image + game_camera().camera;
     const float radians = kPi / 180.0f;
     // "-" (NaN): keep the current yaw (read before SetCameraAs) or anchor coordinate.
     const float* q = &field<float>(camera, kCameraRotation);
@@ -1235,11 +1312,11 @@ void apply_camera(const HarnessCommand& command) {
     // SCameraShortcut as SetCameraAs reads it: distance, rotation (unused), pitch.
     const float shortcut[6] = {command.number[4], 1.0f, 0.0f, 0.0f, 0.0f,
                                command.number[3] * radians};
-    reinterpret_cast<SetCameraAsFn>(s.image + kSetCameraAsRva)(camera, shortcut);
+    reinterpret_cast<SetCameraAsFn>(s.image + game_camera().set_camera_as)(camera, shortcut);
     field<std::uint32_t>(camera, kCameraFlags) &= ~kCameraJumpClearedFlag;
-    reinterpret_cast<SetCarrierFn>(s.image + kSetCarrierRva)(camera, 0xffffffffu);
-    reinterpret_cast<SetAnchorPointFn>(s.image + kSetAnchorPointRva)(camera, anchor);
-    reinterpret_cast<InitRotateFn>(s.image + kInitRotateRva)(camera, yaw * radians);
+    reinterpret_cast<SetCarrierFn>(s.image + game_camera().set_carrier)(camera, 0xffffffffu);
+    reinterpret_cast<SetAnchorPointFn>(s.image + game_camera().set_anchor)(camera, anchor);
+    reinterpret_cast<InitRotateFn>(s.image + game_camera().init_rotate)(camera, yaw * radians);
 }
 
 // camera_unit, one step a world frame: the first applies the requested yaw
@@ -1726,7 +1803,7 @@ bool request_load(const HarnessCommand& command, std::string& detail) {
     }
     // Saved clock values belong to the previous map; do not restore them in
     // the newly loaded client or leave its time scale pinned to zero.
-    release_clock(s.image + kWorldClientRva);
+    release_clock(s.image + game_camera().world);
     s.hero_follow = false;
     begin_event_window();
     s.load_slot = slot.slot;
@@ -1766,11 +1843,11 @@ bool on_travel_map() {
 }
 
 bool mission_paused() {
-    return reinterpret_cast<IsPauseFn>(state().image + kIsMissionPauseRva)(state().image + kInterfaceRva);
+    return reinterpret_cast<IsPauseFn>(state().image + game_camera().is_mission_pause)(state().image + game_camera().pause_this);
 }
 
 bool server_paused() {
-    return reinterpret_cast<IsPauseFn>(state().image + kIsServerPauseRva)(state().image + kInterfaceRva);
+    return reinterpret_cast<IsPauseFn>(state().image + game_camera().is_server_pause)(state().image + game_camera().pause_this);
 }
 
 std::string pause_state() {
@@ -1783,7 +1860,7 @@ std::string pause_state() {
 // At a Draw of the static world: the KA_PAUSE setter with the wanted value.
 void request_pause(bool want) {
     State& s = state();
-    std::uint8_t* world = s.image + kWorldClientRva;
+    std::uint8_t* world = s.image + game_camera().world;
     s.world_ok = true;
     if (mission_paused() == want && server_paused() == want) { s.world_detail = "already set"; return; }
     // the combat pause dereferences these two without a check.
@@ -1793,7 +1870,7 @@ void request_pause(bool want) {
         s.world_detail = "world client has no player; the game's pause is unavailable here";
         return;
     }
-    reinterpret_cast<SetPauseFn>(s.image + kMissionPauseRva)(s.image + kInterfaceRva, want);
+    reinterpret_cast<SetPauseFn>(s.image + game_camera().set_pause)(s.image + game_camera().pause_this, want);
     s.world_detail = "requested";
 }
 
@@ -2050,7 +2127,7 @@ const HarnessCommand* harness_present_step() noexcept {
                 const RequestMainMenuFn request = main_menu_entry(error);
                 if (!request) { retire_front(false, error); continue; }
                 entry.posted = true;
-                release_clock(s.image + kWorldClientRva);
+                release_clock(s.image + game_camera().world);
                 request(connector);
                 s.menu_started_ms = GetTickCount64();
                 return nullptr; // consumed between frames
@@ -2149,8 +2226,10 @@ const HarnessCommand* harness_present_step() noexcept {
         case HarnessVerb::camera_path:
             // Temporary (camera-movement frame cost): one step at each world
             // frame (harness_world_frame); the renderer writes each present's
-            // timing while it runs.
-            if (!s.game_verified) { retire_front(false, "unsupported game image"); continue; }
+            // timing while it runs. camera_path uses the camera verb's sites
+            // (base and LiA).
+            if (command.verb == HarnessVerb::camera_path && !s.camera_error.empty()) { retire_front(false, s.camera_error); continue; }
+            if (command.verb == HarnessVerb::equip_cycle && !s.game_verified) { retire_front(false, "unsupported game image"); continue; }
             if (on_travel_map()) { s.world_pending = false; retire_front(false, kTravelMapDetail); continue; }
             if (entry.posted && s.world_done && entry.progress >= command.frames) {
                 s.world_done = false;
@@ -2212,9 +2291,12 @@ const HarnessCommand* harness_present_step() noexcept {
         case HarnessVerb::camera_hero:
         case HarnessVerb::clock_pin:
         case HarnessVerb::clock_release:
-            if (!s.game_verified) {
-                retire_front(false, "unsupported game image");
-                continue;
+            {
+                // camera and clock: their own verified sites (base and LiA).
+                const std::string& error = command.verb == HarnessVerb::camera ? s.camera_error :
+                    command.verb == HarnessVerb::clock_pin || command.verb == HarnessVerb::clock_release ? s.clock_error :
+                    s.game_verified ? std::string() : std::string("unsupported game image");
+                if (!error.empty()) { retire_front(false, error); continue; }
             }
             if (!entry.posted) {
                 entry.posted = true;
@@ -2711,25 +2793,28 @@ void harness_world_frame(void* world_client) noexcept {
     try { apply_pending_completions(); } catch (...) {}
     State& s = state();
     if (!s.enabled || !s.image) return;
-    std::uint8_t* world = s.image + kWorldClientRva;
-    // LiA: only the console and list_saves run at its world client's Draw
-    // entry (the main menu's world draws through it too).
-    const bool lia_world = lia_harness() && world_client == s.image + kLiaWorldClientRva;
+    std::uint8_t* world = s.image + game_camera().world;
+    // LiA: the console, list_saves, camera, clock and pause run at its world
+    // client's Draw entry (the main menu's world draws through it too).
+    const bool lia_world = lia_harness() && world_client == world;
     const bool supported_world = !lia_harness() && world_client == world;
     if (s.world_pending && !s.queue.empty()) {
         Entry& entry = s.queue.front();
         const HarnessCommand& command = entry.command;
-        const bool lia_verb = command.verb == HarnessVerb::console || command.verb == HarnessVerb::list_saves;
+        const bool lia_verb = command.verb == HarnessVerb::console || command.verb == HarnessVerb::list_saves ||
+            command.verb == HarnessVerb::camera || command.verb == HarnessVerb::clock_pin ||
+            command.verb == HarnessVerb::clock_release || command.verb == HarnessVerb::pause ||
+            command.verb == HarnessVerb::camera_path;
         s.world_pending = false;
         s.world_done = true;
         s.world_ok = supported_world || (lia_world && lia_verb);
         s.world_detail = lia_world && !lia_verb ? "not ported on LiA" :
                          "Draw target is not the static CWorldClient";
-        if (supported_world && command.verb == HarnessVerb::camera_path) {
+        if ((supported_world || lia_world) && command.verb == HarnessVerb::camera_path) {
             s.hero_follow = false;
             // Temporary: the start pose at the first step, then the pose
             // interpolated linearly (yaw along the shorter arc).
-            std::uint8_t* camera = s.image + kCameraRva;
+            std::uint8_t* camera = s.image + game_camera().camera;
             const std::string off_map = entry.progress == 0 ?
                 camera_off_map(command.number[0], command.number[1]) : std::string();
             if (!off_map.empty()) {
@@ -2755,6 +2840,7 @@ void harness_world_frame(void* world_client) noexcept {
                 // without the wrap the camera turned about seven vertical circles in
                 // 600 frames and brought all ground around it into view).
                 for (int i = 0; i < 5; ++i) {
+                    if (std::isnan(command.number[i])) { step.number[i] = command.number[i]; continue; } // "-": the anchor stays
                     float delta = command.number[i] - s.path_start[i];
                     if (i == 2) delta = std::remainder(delta, 360.0f);
                     if (i == 3) { step.number[i] = command.number[i] - std::remainder(delta, 360.0f) * (1.0f - t); continue; }
@@ -2801,7 +2887,7 @@ void harness_world_frame(void* world_client) noexcept {
                 }
                 s.world_ok = result == 0;
             }
-        } else if (supported_world && command.verb == HarnessVerb::pause) {
+        } else if ((supported_world || lia_world) && command.verb == HarnessVerb::pause) {
             entry.progress = 0;
             request_pause(command.frames != 0);
         } else if ((supported_world || lia_world) && command.verb == HarnessVerb::list_saves) {
@@ -2835,7 +2921,7 @@ void harness_world_frame(void* world_client) noexcept {
         } else if (supported_world && command.verb == HarnessVerb::camera_unit) {
             s.hero_follow = false;
             camera_unit_step(command);
-        } else if (supported_world && command.verb == HarnessVerb::camera) {
+        } else if ((supported_world || lia_world) && command.verb == HarnessVerb::camera) {
             s.hero_follow = false;
             s.world_detail = camera_off_map(command.number[0], command.number[1]);
             s.world_ok = s.world_detail.empty();
@@ -2855,13 +2941,13 @@ void harness_world_frame(void* world_client) noexcept {
                 s.hero_epoch = bridge_current_world_epoch();
                 s.world_detail = error ? error : text_of("following party leader id=%d; ", id) + camera_state();
             }
-        } else if (supported_world && command.verb == HarnessVerb::clock_pin) {
+        } else if ((supported_world || lia_world) && command.verb == HarnessVerb::clock_pin) {
             const float before = world_hour(world);
             s.clock_hour = command.number[0];
             s.clock_pinned = true;
             apply_clock(world);
             s.world_detail = text_of("hour %.3f (was %.3f); client clock only", s.clock_hour, before);
-        } else if (supported_world && command.verb == HarnessVerb::clock_release) {
+        } else if ((supported_world || lia_world) && command.verb == HarnessVerb::clock_release) {
             const bool was_pinned = s.clock_pinned;
             release_clock(world);
             s.world_detail = was_pinned ?
@@ -2882,7 +2968,7 @@ void harness_world_frame(void* world_client) noexcept {
             }
         }
     }
-    if (s.clock_pinned && supported_world) apply_clock(world);
+    if (s.clock_pinned && (supported_world || lia_world)) apply_clock(world);
 }
 
 } // namespace owned

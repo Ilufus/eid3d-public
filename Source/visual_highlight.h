@@ -59,6 +59,14 @@ inline std::array<float, 4> visual_highlight_emissive(std::uint32_t object_flags
             // the authored value below those pushes; keep explicit effects.
             result = !timed_highlight && !preselected && material.has_oldest
                 ? material.oldest : material.previous;
+        } else if (unit && !timed_highlight && !preselected) {
+            // A white push with no active reason (not selected, preselected,
+            // timed or quest lit). XXX-MOD's XXXM.exe pushes Highlight(TRUE)
+            // on each party unit's head and body materials at load (flags
+            // 0x82) and no Highlight(FALSE) pops it: every later deselect
+            // left them white (probe, save937 zonezero, 2026-12-08). The
+            // authored value lies below.
+            result = material.has_oldest ? material.oldest : material.previous;
         }
         if ((policy & kHighlightStripPreselect) && preselected && !selected && !timed_highlight)
             result = quest_light && material.has_oldest ? material.oldest : material.previous;

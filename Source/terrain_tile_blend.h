@@ -50,6 +50,10 @@ struct TerrainTileFamilies {
     // Profile-local families whose placed tile art keeps its authored mapping.
     // Resolved once with the families, from semantic defaults and mod overrides.
     std::set<std::uint32_t> preserve_authored;
+    // Atlas slots whose art is solid black (a map's painted void): never a
+    // family's plain material, so no face, crest or wall foot blends with it.
+    // Such a map's material is the slot it places most on steep tiles.
+    std::set<std::uint32_t> black_slots;
 };
 
 // Only actual editor profile/preset names establish a default. Retain the
@@ -104,6 +108,9 @@ inline std::string terrain_tile_authored_overrides(const std::string& json, std:
 // cell occupies bits 16-31. These never replace the cross-family blend rows
 // or their weights, including when a shared vertex belongs to another family.
 constexpr std::uint32_t terrain_tile_authored_plain = 1u << 12;
+// Bit 13: a black-void map's tile; its faces read its own placed art
+// straight, one unturned cell (terrain2SideCell, terrain2StraightCell).
+constexpr std::uint32_t terrain_tile_straight_faces = 1u << 13;
 inline std::uint32_t terrain_tile_authored_flags(const TerrainTileFamilies& families,
                                                 std::uint32_t slot, const std::array<std::uint32_t, 4>& vertex) {
     if (slot >= families.signatures.size()) return 0;
@@ -113,6 +120,7 @@ inline std::uint32_t terrain_tile_authored_flags(const TerrainTileFamilies& fami
         if (families.preserve_authored.count(vertex[k])) flags |= 1u << (8 + k);
     if (g[0] && g[1] == g[0] && g[2] == g[0] && g[3] == g[0] && families.preserve_authored.count(g[0]))
         flags |= terrain_tile_authored_plain;
+    if (!families.black_slots.empty()) flags |= terrain_tile_straight_faces;
     return flags;
 }
 

@@ -905,6 +905,14 @@ constexpr std::array<std::array<std::uint64_t,3>,12> kLiaCampPerkRanges{{
     {{0x00231364,0x4,0xfa9895469f5a4856ull}},
     {{0x00157f40,0x18a,0x54a904b665af1444ull}},
 }};
+// XXX-MOD 10.8.1 (both XXXM.exe builds) raises the camp upgrade level cap from
+// 100 to 120: the four "cmp level,64h" at 0x55CCE1/0x55CD64/0x55CF38/0x55CF86
+// read 78h. Only those immediates differ; they compare a level, never index a
+// vector, so this exact body is admitted beside LiA's.
+constexpr std::array<std::array<std::uint64_t,3>,2> kLiaXxxModCampPerkRanges{{
+    {{0x0015cbf0,0x2ca,0xdb2ac3994bda2968ull}},
+    {{0x0015ced0,0x103,0x4ec88816ed19c98bull}},
+}};
 
 // Native input routing, selection publication and surface-blit lock lifecycle.
 constexpr std::array<std::array<std::uint64_t,3>,11> kLiaUiInputRanges{{

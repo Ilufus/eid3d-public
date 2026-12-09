@@ -314,6 +314,14 @@ Terrain2Hex terrain2HexCells(float2 s,float2 sDx,float2 sDy,float aw){
  x.gain=squares>0?min(rsqrt(squares),terrainDetailGainLimit/max(total,1e-4)):0;
  return x;
 }
+// One unturned cell (a built wall's stone read straight, no hex mix).
+Terrain2Hex terrain2StraightCell(float2 s,float2 sDx,float2 sDy,float aw){
+ Terrain2Hex x;
+ float hold=terrain2Hold(sDx,sDy,aw);
+ x.w=float3(1,0,0);x.gain=1;
+ [unroll]for(int j=0;j<3;++j){x.q[j]=frac(s);x.dx[j]=sDx*hold;x.dy[j]=sDy*hold;}
+ return x;
+}
 // The three projection planes' hex cells (0 top, world xy; 1 the yz plane;
 // 2 the xz plane), made once a pixel (the side planes where they have
 // weight) and shared by every read; the plane weights come with each read.
@@ -332,16 +340,25 @@ bool terrain2OwnPlainCell(uint m,uint cell,out TerrainCliffCell k){
 // on mixed tiles only the selected family's own unmixed plain source is read.
 // This is the owned sampling rule, not a reconstruction of baked layer UVs.
 // The existing family field and boundary scores still mix the contributions.
+// The placed slot's own cell (its slice and 8x8 atlas position).
+uint terrain2PlacedCell(uint cell,uint4 art){
+ float2 a=float2(art.x&65535u,art.x>>16)/65535.0;
+ float2 du=float2(art.y&65535u,art.y>>16)/65535.0-a,dv=float2(art.z&65535u,art.z>>16)/65535.0-a;
+ uint2 c=min(uint2((a+.5*(du+dv))*8),7u);
+ return (cell&0xf000u)|((art.w&255u)<<6)|(7u-c.y)*8u+c.x;
+}
+// A black-void map's tile (bit 13): its sides read its own placed art, through
+// the straight cell (terrain2StraightCell), as the game paints its walls.
+uint terrain2SideCell(uint cell,uint4 art,bool exact){
+ return exact&&(art.w&8192u)!=0&&(art.w&255u)<63u?terrain2PlacedCell(cell,art):cell;
+}
 bool terrain2AuthoredCell(uint m,uint cell,uint4 art,bool exact,float2 f,
                          out TerrainCliffCell k,out float2 uv,out float2 du,out float2 dv){
  float2 a=float2(art.x&65535u,art.x>>16)/65535.0;
  du=float2(art.y&65535u,art.y>>16)/65535.0-a;
  dv=float2(art.z&65535u,art.z>>16)/65535.0-a;
  uint slice=art.w&255u; // policy bits never form part of an atlas slice
- if(exact){
-  uint2 c=min(uint2((a+.5*(du+dv))*8),7u);
-  cell=(cell&0xf000u)|(slice<<6)|(7u-c.y)*8u+c.x;
- }
+ if(exact)cell=terrain2PlacedCell(cell,art);
  bool valid=terrain2OwnPlainCell(m,cell,k);uv=0;
  if(slice>=63u||!valid)return false;
  if(exact)uv=a+f.x*du+f.y*dv;
@@ -401,6 +418,7 @@ float terrain2Decide(uint m,uint cell,Terrain2Planes P,float3 wp,float luma,
    if(t<=0)return 0;
    return lerp(clamp(t2HeightGain*(h/t-.5),-.25,.25),clamp(l/t,-.25,.25),luma);
   }
+  cell=terrain2SideCell(cell,art,exact);
   if(!terrain2OwnPlainCell(m,cell,k))return 0;
  }else{
   [branch]if(cell==0xffffu||!terrain2Cell(m,cell,k))return 0;
@@ -445,6 +463,7 @@ float4 terrain2Read(uint m,uint cell,Terrain2Planes P,float3 wp,bool authored,ui
   [branch]if(top>0){const float4 read=terrain2AuthoredRead(m,cell,art,exact,f,dx,dy,topHc);topColor=read.xyz;topMiss=top*read.w;}
   unvaried=top*topColor;
   [branch]if(side<=0){hc=topHc;return float4(topColor,topMiss);}
+  cell=terrain2SideCell(cell,art,exact);
   if(!terrain2OwnPlainCell(m,cell,k)){
    hc=top*topHc+side*hc;return float4(unvaried+side*T2_MISSING,topMiss+side);
   }
@@ -510,8 +529,15 @@ float3 terrain2Ground(uint mi,float3 p,float3 pw,float3 pDx,float3 pDy,float3 nr
  float3 wp=float3(planes.z,fw);float faceShare=1-planes.z;
  Terrain2Planes P;
  P.h[0]=terrain2HexCells(sw,sDx,sDy,aw);P.h[1]=P.h[0];P.h[2]=P.h[0];
- [branch]if(wp.y>.002)P.h[1]=terrain2HexCells(pw.yz*.5,pDx.yz*.5,pDy.yz*.5,aw);
- [branch]if(wp.z>.002)P.h[2]=terrain2HexCells(pw.xz*.5,pDx.xz*.5,pDy.xz*.5,aw);
+ // A black-void map's walls (tile bit 13): its stone read straight.
+ const bool straight=(art.w&8192u)!=0;
+ [branch]if(straight){
+  [branch]if(wp.y>.002)P.h[1]=terrain2StraightCell(pw.yz*.5,pDx.yz*.5,pDy.yz*.5,aw);
+  [branch]if(wp.z>.002)P.h[2]=terrain2StraightCell(pw.xz*.5,pDx.xz*.5,pDy.xz*.5,aw);
+ }else{
+  [branch]if(wp.y>.002)P.h[1]=terrain2HexCells(pw.yz*.5,pDx.yz*.5,pDy.yz*.5,aw);
+  [branch]if(wp.z>.002)P.h[2]=terrain2HexCells(pw.xz*.5,pDx.xz*.5,pDy.xz*.5,aw);
+ }
  // A known tile with one material everywhere within the field's reach (row
  // z bit 2 clear: never steep, never on the map border): that material.
  [branch]if((own.z&5u)==1u){

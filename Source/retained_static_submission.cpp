@@ -2498,7 +2498,7 @@ bool retained_visual_neutral_parts_box(const RetainedVisualSample& sample,
         for (unsigned corner=0;corner<8;++corner) {
             std::array<float,3> p{};
             for (unsigned axis=0;axis<3;++axis)
-                p[axis]=(corner>>axis)&1u?box.maximum[axis]:box.minimum[axis];   // FIG boxes are absolute
+                p[axis]=box.center[axis]+((corner>>axis)&1u?box.maximum[axis]:box.minimum[axis]);   // FIG min/max are around center
             for (unsigned axis=0;axis<3;++axis) {
                 const float value=local[axis*4+3]+local[axis*4]*p[0]+local[axis*4+1]*p[1]+local[axis*4+2]*p[2];
                 minimum[axis]=(std::min)(minimum[axis],value); maximum[axis]=(std::max)(maximum[axis],value);
@@ -2555,7 +2555,9 @@ bool retained_visual_part_values(const RetainedVisualSample& sample,const Visual
     values.alpha=retained_visual_effective_alpha(sample,part);
     const MaterialCpuAsset& material=retained_visual_part_material(sample,part); // highlight and specular values apart from the assembly
     values.emissive=retained_visual_emissive(sample.values,sample.quest_light_active,material);values.specular=sample.values.stunned?std::array<float,4>{sample.effects.stun_red,0,0,1}:material.specular;
-    values.specular[3]=1;values.specular_enable=specular?TRUE:FALSE;
+    // The stun pulse is the game's red specular on every material (StepStun):
+    // an effect colour the material profile must not reduce.
+    values.specular[3]=1;values.specular_enable=sample.values.stunned?native_effect_specular_enable:specular?TRUE:FALSE;
     values.flags|=retained_visual_sway_flags(sample,part);
     // Astral rift clumps glow in the atlas colours: unlit, white default diffuse.
     const unsigned astral=sample.assembly?astral_kind(*sample.assembly,part):0u;
@@ -4704,7 +4706,9 @@ bool merge_part_eligible(const VisualPartAsset& part) {
 bool merge_materials_equal(const MaterialCpuAsset& a,const MaterialCpuAsset& b) noexcept {
     return &a==&b || (a.diffuse==b.diffuse && a.ambient==b.ambient && a.specular==b.specular && a.emissive==b.emissive &&
         a.previous_highlight_emissive==b.previous_highlight_emissive &&
-        a.has_previous_highlight_emissive==b.has_previous_highlight_emissive);
+        a.has_previous_highlight_emissive==b.has_previous_highlight_emissive &&
+        a.oldest_highlight_emissive==b.oldest_highlight_emissive &&
+        a.has_oldest_highlight_emissive==b.has_oldest_highlight_emissive);
 }
 bool merge_parts_compatible(const VisualPartAsset& a,const VisualPartAsset& b) noexcept {
     return a.surface->id==b.surface->id && a.surface->generation==b.surface->generation &&

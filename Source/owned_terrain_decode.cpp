@@ -625,9 +625,19 @@ std::map<std::uint32_t,std::uint32_t> tile_blend_cells(const TerrainTileBlendInp
  std::map<std::uint32_t,std::uint32_t> cells;
  // Each family's plain cell carries its material class (edge character).
  auto plain_usable=in.usable;
- for(std::size_t s=0;s<plain_usable.size();++s)
+ for(std::size_t s=0;s<plain_usable.size();++s){
   if(s>=families.signatures.size()||!families.preserve_authored.count(families.signatures[s][0]))plain_usable[s]=plain_usable[s]&&in.usage[s]>0;
- for(const auto& [family,slot]:terrain_tile_plain_slots(families.signatures,in.usage,plain_usable)){
+  if(families.black_slots.count(std::uint32_t(s)))plain_usable[s]=false;
+ }
+ // A map that paints its void black: its material is what it paints its
+ // walls with (the slot most placed on steep tiles), not its floor.
+ auto plain_usage=in.usage;
+ if(!families.black_slots.empty()&&in.steep.size()==in.slot.size()){
+  std::vector<std::uint32_t> walls(plain_usage.size(),0u);
+  for(std::size_t t=0;t<in.slot.size();++t)if(in.steep[t]&&in.slot[t]<walls.size())++walls[in.slot[t]];
+  for(std::size_t s=0;s<walls.size();++s)if(walls[s]&&plain_usable[s]){plain_usage=std::move(walls);break;}
+ }
+ for(const auto& [family,slot]:terrain_tile_plain_slots(families.signatures,plain_usage,plain_usable)){
   const auto name=families.names.find(family);
   cells[family]=terrain_tile_blend_cell(slot,terrain_tile_material_class(name!=families.names.end()?name->second:std::string()),bed.count(family)!=0);
  }
@@ -887,9 +897,33 @@ std::size_t pool_map_files(const ResourceStoreConfig& mounts,const TerrainTileMa
 // 2026-10-08 match slot for slot under this rule (every repacked cliff slot
 // pair byte-identical), not under the top-down row order. False when a page
 // is missing or does not divide into cells.
+// A block-compressed cell drawn in solid black: every texel's colour at most
+// 8/255 per channel. `block` is 8 (DXT1) or 16 (DXT3/5, colour in the last 8).
+bool terrain_atlas_cell_black(const std::uint8_t* bytes,std::size_t count,std::size_t block){
+ const auto channel=[](std::uint32_t v,unsigned shift,unsigned bits){return ((v>>shift)&((1u<<bits)-1u))*255u/((1u<<bits)-1u);};
+ for(std::size_t at=0;at+block<=count;at+=block){
+  const std::uint8_t* p=bytes+at+block-8;
+  std::uint16_t c0,c1;std::uint32_t bits;std::memcpy(&c0,p,2);std::memcpy(&c1,p+2,2);std::memcpy(&bits,p+4,4);
+  std::uint32_t palette[4][3];
+  for(unsigned k=0;k<3;++k){
+   const unsigned shift=k==0?11u:k==1?5u:0u,width=k==1?6u:5u;
+   const std::uint32_t a=channel(c0,shift,width),b=channel(c1,shift,width);
+   palette[0][k]=a;palette[1][k]=b;
+   if(block==16||c0>c1){palette[2][k]=(2*a+b)/3;palette[3][k]=(a+2*b)/3;}
+   else{palette[2][k]=(a+b)/2;palette[3][k]=0;}
+  }
+  for(unsigned i=0;i<16;++i){
+   const auto& c=palette[(bits>>(2*i))&3u];
+   if(c[0]>8||c[1]>8||c[2]>8)return false;
+  }
+ }
+ return true;
+}
+
 bool terrain_atlas_slot_keys(const ResourceStore& store,const std::string& space,unsigned pages,unsigned side,
-    std::vector<std::uint64_t>& keys,const std::atomic<bool>* cancel){
+    std::vector<std::uint64_t>& keys,const std::atomic<bool>* cancel,std::vector<bool>* black=nullptr){
  keys.assign(std::size_t(pages)*side*side,0);
+ if(black)black->assign(std::size_t(pages)*side*side,false);
  if(!pages||!side)return false;
  struct Key{
   std::uint32_t a=2166136261u,b=0x9747b28cu;std::size_t length=0;
@@ -926,8 +960,14 @@ bool terrain_atlas_slot_keys(const ResourceStore& store,const std::string& space
    const std::uint64_t head[2]={std::uint64_t(texture.format_signature),std::uint64_t(mip.width/side)};
    h.bytes(reinterpret_cast<const std::uint8_t*>(head),sizeof(head));
    const std::size_t r=side-1-pos/side,c=pos%side;
-   for(std::size_t y=0;y<cell_rows;++y)h.bytes(base+(r*cell_rows+y)*row_bytes+c*cell_bytes,cell_bytes);
+   bool dark=blocks;
+   for(std::size_t y=0;y<cell_rows;++y){
+    const std::uint8_t* row=base+(r*cell_rows+y)*row_bytes+c*cell_bytes;
+    h.bytes(row,cell_bytes);
+    if(black&&dark)dark=terrain_atlas_cell_black(row,cell_bytes,texture.format==MmpFormat::dxt1?8u:16u);
+   }
    keys[std::size_t(page)*side*side+pos]=h.finish();
+   if(black)(*black)[std::size_t(page)*side*side+pos]=dark;
   }
  }
  return true;
@@ -942,7 +982,8 @@ bool terrain_atlas_slot_keys(const ResourceStore& store,const std::string& space
 // slots still open. adopted[s] marks the slots taken; text names each
 // profile used.
 std::size_t adopt_profile_families(const ResourceStore& store,const TerrainTileMapInput& input,
-    TerrainTileFamilies& out,std::vector<bool>& adopted,std::string& text,const std::atomic<bool>* cancel){
+    TerrainTileFamilies& out,std::vector<bool>& adopted,std::string& text,const std::atomic<bool>* cancel,
+    std::vector<std::uint64_t>* own_keys=nullptr,std::vector<bool>* own_black=nullptr){
  const unsigned slots=input.slots;
  out.signatures.assign(slots,{});out.names.clear();out.placement_names.clear();out.preserve_authored.clear();adopted.assign(slots,false);
  const auto map_name=[](const std::string& space){
@@ -953,7 +994,8 @@ std::size_t adopt_profile_families(const ResourceStore& store,const TerrainTileM
  };
  std::vector<std::uint64_t> own;
  if(!input.tiles_per_side||input.pages*input.tiles_per_side*input.tiles_per_side!=slots||
-    !terrain_atlas_slot_keys(store,input.space,input.pages,input.tiles_per_side,own,cancel))return 0;
+    !terrain_atlas_slot_keys(store,input.space,input.pages,input.tiles_per_side,own,cancel,own_black))return 0;
+ if(own_keys)*own_keys=own;
  struct Candidate{std::string space;unsigned slots,pages;std::string json;};
  std::vector<Candidate> candidates;
  const std::string prefix="ei_atlas_profile_",own_name=map_name(input.space);
@@ -1175,15 +1217,51 @@ TerrainTileFamilies load_terrain_tile_families(ResourceStoreConfig mounts,Terrai
    source==0?count:0,source==1?count:0,source==2?count:0,std::size_t(slots)*4u-count);
   return std::string(text);
  };
+ std::vector<std::uint64_t> slot_keys;std::vector<bool> slot_black;
  const auto policy=[&](TerrainTileFamilies& families){
+  // Jigran cobblestone stone pavement (LiA zone35/zone31..34/zonezero/zonetwo,
+  // page 0 slot 60 DXT1 art): these maps infer families from placements with no
+  // editor profile, so terrain_tile_authored_defaults skips their placement
+  // names. Match the verified plain tile art key so cobblestone keeps authored
+  // art while dirt roads (which share ETERRTYPE 7 on the same atlases) keep
+  // smooth blending. Mod eid3d11_terrain_families.json overrides still win below.
+  constexpr std::uint64_t kJigranStonePavingSlotKey = 0x73ebb437b8e0e3a0ull;
+  for(std::size_t s=0;s<families.signatures.size()&&s<slot_keys.size();++s){
+   if(slot_keys[s]!=kJigranStonePavingSlotKey)continue;
+   const auto& g=families.signatures[s];
+   if(g[0]&&g[1]==g[0]&&g[2]==g[0]&&g[3]==g[0])families.preserve_authored.insert(g[0]);
+  }
+  // LiA/XXX-MOD dungeons (zonefinal, zone3dun1/2, zone11dun1, zone23dun1,
+  // zone34dun1) paint their void as a solid-black tile and floor it with
+  // ruin slabs; the game draws every tile as authored art, the void's edge a
+  // hard cut. Separate preserved families still meet in the cross-family
+  // field (the void's black smeared onto the slabs, b8c9e667), and a map
+  // without families draws no terrain at all (8229b1e4), so every slot of
+  // such a map is one preserved family: its tiles each keep their placed art
+  // and no family edge exists. No base atlas holds a solid-black slot.
   std::string detail;
+  // Only slots the map places (a placement-inferred signature): Dejavu's HD
+  // atlases end their pages with unused solid-black padding cells. Profile,
+  // adopted and preset families are the editor's and keep their own policy:
+  // those paths clear slot_black (or its adopted slots) before this runs.
+  for(std::size_t s=0;s<families.signatures.size()&&s<slot_black.size();++s){
+   const auto& g=families.signatures[s];
+   if(slot_black[s]&&(g[0]|g[1]|g[2]|g[3]))families.black_slots.insert(std::uint32_t(s));
+  }
+  if(!families.black_slots.empty()){
+   for(auto& slot:families.signatures)slot={1u,1u,1u,1u};
+   families.names={{1u,"Paving / dungeon"}};
+   families.placement_names.clear();
+   families.preserve_authored={1u};
+   detail=" black void slot "+std::to_string(*families.black_slots.begin())+": one authored family, every tile keeps its art";
+  }
   try{
    ResourceStore store;ResourceFailure failure;ResourceBlob blob;
-   if(!store.open(mounts,failure))detail=" overrides_unavailable="+failure.message;
+   if(!store.open(mounts,failure))detail+=" overrides_unavailable="+failure.message;
    else if(store.resolve("eid3d11_terrain_families.json",blob,failure)&&blob.bytes)
-    detail=terrain_tile_authored_overrides(std::string(blob.bytes->begin(),blob.bytes->end()),space,families);
-   else if(failure.code!=ResourceFailureCode::not_found)detail=" overrides_unavailable="+failure.message;
-  }catch(const std::exception& error){detail=" overrides_rejected="+std::string(error.what());}
+    detail+=terrain_tile_authored_overrides(std::string(blob.bytes->begin(),blob.bytes->end()),space,families);
+   else if(failure.code!=ResourceFailureCode::not_found)detail+=" overrides_unavailable="+failure.message;
+  }catch(const std::exception& error){detail+=" overrides_rejected="+std::string(error.what());}
   families.source="preserveAuthored="+std::to_string(families.preserve_authored.size())+detail+" | "+families.source;
  };
  const auto member=terrain_profile_member(space);
@@ -1201,13 +1279,13 @@ TerrainTileFamilies load_terrain_tile_families(ResourceStoreConfig mounts,Terrai
  // Families adopted by slot art from other shipped profiles of this map.
  TerrainTileFamilies adopted_families;std::vector<bool> adopted;std::string adopted_text;std::size_t adopted_slots=0;
  {ResourceStore store;ResourceFailure failure;
-  if(store.open(mounts,failure))adopted_slots=adopt_profile_families(store,input,adopted_families,adopted,adopted_text,cancel);}
+  if(store.open(mounts,failure))adopted_slots=adopt_profile_families(store,input,adopted_families,adopted,adopted_text,cancel,&slot_keys,&slot_black);}
  const auto cancelled=[&]{TerrainTileFamilies none;none.source="tile family load cancelled";return none;};
  if(load_cancelled(cancel))return cancelled();
  if(adopted_slots==slots){
   const double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
   char text[96];std::snprintf(text,sizeof(text),"adopted %zu of %u slots by art (%.0f ms): ",adopted_slots,slots,ms);
-  result=std::move(adopted_families);
+  result=std::move(adopted_families);slot_black.clear();
   result.source="tile families "+atlas+": "+text+adopted_text+counts(0,assigned(result));policy(result);return result;
  }
  std::string rejected;
@@ -1224,6 +1302,7 @@ TerrainTileFamilies load_terrain_tile_families(ResourceStoreConfig mounts,Terrai
   if(fit>=kTerrainTilePresetFit||tested<64){
    terrain_tile_names_from_preset(preset.families,result.names);
    terrain_tile_authored_defaults(result);
+   slot_black.clear();
    result.source="tile families "+atlas+": editor preset "+preset.name+" "+text+counts(1,assigned(result));policy(result);return result;
   }
   rejected=std::string("preset ")+preset.name+" rejected "+text+"; ";
@@ -1242,7 +1321,10 @@ TerrainTileFamilies load_terrain_tile_families(ResourceStoreConfig mounts,Terrai
  if(adopted_slots){
   // Adopted slots keep the editor's families; placements fill the rest
   // (inferred ids count from 1, editor ids are hashes).
-  for(unsigned s=0;s<slots;++s)if(adopted[s])result.signatures[s]=adopted_families.signatures[s];
+  for(unsigned s=0;s<slots;++s)if(adopted[s]){
+   result.signatures[s]=adopted_families.signatures[s];
+   if(s<slot_black.size())slot_black[s]=false;
+  }
   for(const auto& [id,name]:adopted_families.names)
    if(result.names.emplace(id,name).second)result.placement_names.erase(id);
   // A colliding name keeps the existing name and its placement provenance.

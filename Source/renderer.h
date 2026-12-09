@@ -514,7 +514,7 @@ inline bool normalize_legacy_clear_rectangle(
 }
 
 inline UINT native_specular_addition_enabled(DWORD render_state) noexcept {
-    return render_state != FALSE ? 1u : 0u;
+    return render_state == native_effect_specular_enable ? 2u : render_state != FALSE ? 1u : 0u;
 }
 
 inline void copy_direct_bgra_rows(const std::uint8_t* source,
@@ -2802,6 +2802,7 @@ private:
     // the output-size image the upscaler writes.
     struct UpscalerD3D12 {
         D3D12TextureRef resolved, motion, object_motion, object_depth, output;
+        D3D12TextureRef fg_depth;  // frame generation's R32_FLOAT copy of the world depth (fgDepthPS)
         // Object motion: the old contents of the world vertices rewritten this
         // world frame (kept by the prepare dispatches, marked motion_stamp;
         // previous_world_vertices_d3d12) and the motion stages' b11 values.
@@ -2845,6 +2846,7 @@ private:
     D3D12Buffer* previous_world_vertices_d3d12() noexcept;
     bool object_motion_ready_d3d12() noexcept;
     void camera_motion_d3d12(const float clip_to_world[16],const float previous[16]);
+    bool copy_frame_generation_depth_d3d12() noexcept;
     void present_upscaled_d3d12();
     HRESULT upscale_world_d3d12();
     HRESULT filtered_upscale_d3d12();

@@ -1304,7 +1304,7 @@ HRESULT Renderer::get_native_owned_texture(
  if(color)++color->texture_cold_calls;
  try{
   std::vector<D3D11_SUBRESOURCE_DATA> subresources(mip_count);
-  std::vector<std::uint32_t> converted;
+  std::vector<std::vector<std::uint32_t>> converted;
   std::uint64_t uploaded=0;
   ComPtr<ID3D11Texture2D> surface_texture;
   SurfaceImage* surface_image=nullptr; // the live client surface, when resolved
@@ -1346,28 +1346,25 @@ HRESULT Renderer::get_native_owned_texture(
    subresources[index].SysMemSlicePitch=static_cast<UINT>(required);
    uploaded+=required;
   }
-  if(generate_mips&&!source.surface&&pixel_bytes==2){
-   converted.resize(static_cast<std::size_t>(width)*height);
-   const DWORD rm=source.format==NativeOwnedTextureFormat::rgb565?0xf800:
-    source.format==NativeOwnedTextureFormat::argb1555?0x7c00:0x0f00;
-   const DWORD gm=source.format==NativeOwnedTextureFormat::rgb565?0x07e0:
-    source.format==NativeOwnedTextureFormat::argb1555?0x03e0:0x00f0;
-   const DWORD bm=source.format==NativeOwnedTextureFormat::argb4444?0x000f:0x001f;
-   const DWORD am=source.format==NativeOwnedTextureFormat::argb1555?0x8000:
-    source.format==NativeOwnedTextureFormat::argb4444?0xf000:0;
-   for(std::size_t i=0;i<converted.size();++i){std::uint16_t raw;
-    std::memcpy(&raw,source.mips[0].data+i*2,2);
-    converted[i]=(DWORD(expand_channel(raw,am,255))<<24)|(DWORD(expand_channel(raw,rm,0))<<16)|
-     (DWORD(expand_channel(raw,gm,0))<<8)|expand_channel(raw,bm,0);
+  // 16-bit formats are optional: a device that cannot sample one gets BGRA8.
+  bool expand=generate_mips&&!source.surface&&pixel_bytes==2;
+  if(!expand&&!source.surface&&pixel_bytes==2){
+   constexpr UINT needed=D3D11_FORMAT_SUPPORT_TEXTURE2D|D3D11_FORMAT_SUPPORT_SHADER_SAMPLE;
+   UINT support=0;expand=FAILED(device_->CheckFormatSupport(format,&support))||(support&needed)!=needed;
+  }
+  if(expand){
+   converted.resize(mip_count);
+   for(UINT index=0;index<mip_count;++index){
+    if(!native_owned_expand_level(source,index,converted[index]))return fail(E_INVALIDARG,"texture.mip_bytes");
+    subresources[index]={converted[index].data(),source.mips[index].width*4,static_cast<UINT>(converted[index].size()*4)};
    }
-   subresources[0]={converted.data(),width*4,static_cast<UINT>(converted.size()*4)};
   }
   D3D11_TEXTURE2D_DESC description{};
   description.Width=width;
   description.Height=height;
   description.MipLevels=generate_mips?full_mip_count(width,height):mip_count;
   description.ArraySize=1;
-  description.Format=generate_mips?DXGI_FORMAT_B8G8R8A8_UNORM:format;
+  description.Format=generate_mips||expand?DXGI_FORMAT_B8G8R8A8_UNORM:format;
   description.SampleDesc.Count=1;
   const bool initial_data=!generate_mips&&!surface_texture;
   description.Usage=initial_data?D3D11_USAGE_IMMUTABLE:D3D11_USAGE_DEFAULT;

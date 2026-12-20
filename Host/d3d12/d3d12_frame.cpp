@@ -237,6 +237,13 @@ public:
         return E_OUTOFMEMORY;
     }
 
+    bool sampling_supported(DXGI_FORMAT format) noexcept override {
+        constexpr auto needed = D3D12_FORMAT_SUPPORT1_TEXTURE2D | D3D12_FORMAT_SUPPORT1_SHADER_SAMPLE;
+        D3D12_FEATURE_DATA_FORMAT_SUPPORT support{format, {}, {}};
+        return SUCCEEDED(device_->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &support, sizeof(support))) &&
+               (support.Support1 & needed) == needed;
+    }
+
     HRESULT prepare_texture(UINT width, UINT height, DXGI_FORMAT format, UINT mips, const void* const* levels, const UINT* pitches,
                             owned::D3D12PreparedUploadRef& out) noexcept override try {
         out.reset();

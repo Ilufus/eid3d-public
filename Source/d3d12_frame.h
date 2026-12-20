@@ -166,6 +166,8 @@ public:
     virtual ~D3D12Preparer() = default;
     // A buffer of bytes bytes (16-rounded) holding data.
     virtual HRESULT prepare_buffer(UINT64 bytes, const void* data, D3D12PreparedUploadRef& out) noexcept = 0;
+    // Whether the device samples textures of this format (16-bit ones are optional).
+    virtual bool sampling_supported(DXGI_FORMAT format) noexcept = 0;
     // A shader-readable texture of mips levels: levels[m] is level m's first
     // row (block row for block formats), pitches[m] bytes apart.
     virtual HRESULT prepare_texture(UINT width, UINT height, DXGI_FORMAT format, UINT mips, const void* const* levels,

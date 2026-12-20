@@ -472,6 +472,9 @@ constexpr std::uint32_t kLiaPrimaryTextureTableRva=0x002354dc;
 constexpr std::uint32_t kLiaScenePrefixGpuSlotRva=0x002a25a0;
 constexpr std::uint32_t kLiaTerrainUnitFloatRva=0x002360fc;
 constexpr std::uint32_t kLiaTerrainRangeCallerRva = 0x001cd0e2;
+// Operands of the segment routine's own tile roll (0x1c6540..0x1c6569).
+constexpr std::uint32_t kLiaRandomObjectRva = 0x0029d440;
+constexpr std::uint32_t kLiaRandomRefillRva = 0x0005e440;
 constexpr std::array<std::uint8_t,6> kLiaTerrainRangePrefix{{0x83,0xec,0x0c,0x56,0x8b,0xf1}};
 constexpr std::array<std::uint8_t,6> kLiaTerrainSegmentPrefix{{0x55,0x8b,0xec,0x83,0xe4,0xf8}};
 constexpr std::array<std::uint8_t,5> kLiaTerrainFreePrefix{{0x83,0xec,0x0c,0x53,0x55}};

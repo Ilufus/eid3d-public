@@ -108,6 +108,11 @@ private:
     friend class ResourceStore;
 };
 
+// The C locale every archive in this process folds names with. Set when the
+// game's mounts are known, before any archive opens: an open archive keeps the
+// names it folded. Empty changes nothing.
+void set_resource_name_locale(const std::string& name);
+
 struct ResourceStoreConfig {
     // The shipped streaming path checks loose resources before its archive
     // lookup. Roots and archives are each searched in the exact order supplied;
@@ -118,6 +123,9 @@ struct ResourceStoreConfig {
     // archive serves every lookup. The game's texture manager searches its own
     // archive chain for .mmp names, the figure manager its chain for the rest.
     std::vector<std::uint8_t> archive_kinds;
+    // The game's "Font CharSet" setting: the C locale it folds resource names
+    // with, for set_resource_name_locale; carried by the visual mounts only.
+    std::string name_locale;
 };
 
 enum ResourceArchiveKind : std::uint8_t {

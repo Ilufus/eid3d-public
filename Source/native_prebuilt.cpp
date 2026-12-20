@@ -304,6 +304,24 @@ std::uint32_t expand_bits(std::uint32_t value,std::uint32_t mask,std::uint32_t a
 }
 } // namespace
 
+bool native_owned_expand_level(const NativeOwnedTextureView& source,UINT index,std::vector<std::uint32_t>& level){
+ UINT pixel_bytes=0;
+ if(!source.mips||index>=source.mip_count||native_owned_uncompressed_format(source.format,pixel_bytes)==DXGI_FORMAT_UNKNOWN)return false;
+ const NativeOwnedTextureMip& mip=source.mips[index];
+ if(!mip.data||std::uint64_t(mip.width)*mip.height*pixel_bytes>mip.bytes)return false;
+ level.resize(std::size_t(mip.width)*mip.height);
+ if(pixel_bytes==4)std::memcpy(level.data(),mip.data,level.size()*4);
+ else{
+  const std::uint32_t rm=source.format==NativeOwnedTextureFormat::rgb565?0xf800:source.format==NativeOwnedTextureFormat::argb1555?0x7c00:0x0f00;
+  const std::uint32_t gm=source.format==NativeOwnedTextureFormat::rgb565?0x07e0:source.format==NativeOwnedTextureFormat::argb1555?0x03e0:0x00f0;
+  const std::uint32_t bm=source.format==NativeOwnedTextureFormat::argb4444?0x000f:0x001f;
+  const std::uint32_t am=source.format==NativeOwnedTextureFormat::argb1555?0x8000:source.format==NativeOwnedTextureFormat::argb4444?0xf000:0;
+  for(std::size_t i=0;i<level.size();++i){std::uint16_t raw;std::memcpy(&raw,mip.data+i*2,2);
+   level[i]=(expand_bits(raw,am,255)<<24)|(expand_bits(raw,rm,0)<<16)|(expand_bits(raw,gm,0)<<8)|expand_bits(raw,bm,0);}
+ }
+ return true;
+}
+
 bool native_owned_box_mips(const NativeOwnedTextureView& source,std::vector<std::vector<std::uint32_t>>& levels){
  levels.clear();
  UINT pixel_bytes=0;
@@ -311,16 +329,8 @@ bool native_owned_box_mips(const NativeOwnedTextureView& source,std::vector<std:
  const NativeOwnedTextureMip& top=source.mips[0];
  const UINT width=top.width,height=top.height;
  if(!width||!height||width>16384||height>16384||!top.data||std::uint64_t(width)*height*pixel_bytes>top.bytes)return false;
- std::vector<std::uint32_t> level(std::size_t(width)*height);
- if(pixel_bytes==4)std::memcpy(level.data(),top.data,level.size()*4);
- else{
-  const std::uint32_t rm=source.format==NativeOwnedTextureFormat::rgb565?0xf800:source.format==NativeOwnedTextureFormat::argb1555?0x7c00:0x0f00;
-  const std::uint32_t gm=source.format==NativeOwnedTextureFormat::rgb565?0x07e0:source.format==NativeOwnedTextureFormat::argb1555?0x03e0:0x00f0;
-  const std::uint32_t bm=source.format==NativeOwnedTextureFormat::argb4444?0x000f:0x001f;
-  const std::uint32_t am=source.format==NativeOwnedTextureFormat::argb1555?0x8000:source.format==NativeOwnedTextureFormat::argb4444?0xf000:0;
-  for(std::size_t i=0;i<level.size();++i){std::uint16_t raw;std::memcpy(&raw,top.data+i*2,2);
-   level[i]=(expand_bits(raw,am,255)<<24)|(expand_bits(raw,rm,0)<<16)|(expand_bits(raw,gm,0)<<8)|expand_bits(raw,bm,0);}
- }
+ std::vector<std::uint32_t> level;
+ if(!native_owned_expand_level(source,0,level))return false;
  const UINT count=full_mip_count(width,height);
  levels.reserve(count);
  UINT w=width,h=height;
@@ -360,13 +370,17 @@ bool prepare_uncompressed_d3d12(D3D12Preparer& d3d12,const NativeOwnedTextureVie
   if(FAILED(d3d12.prepare_texture(width,height,DXGI_FORMAT_B8G8R8A8_UNORM,static_cast<UINT>(chain.size()),levels.data(),pitches.data(),
      output.d3d12)))return false;
  }else{
+  const bool expand=pixel_bytes==2&&!d3d12.sampling_supported(format);
+  if(expand){chain.resize(source.mip_count);pixel_bytes=4;}
   for(UINT index=0;index<source.mip_count;++index){
    const NativeOwnedTextureMip& mip=source.mips[index];
-   if(!mip.data||mip.width!=(std::max)(1u,width>>index)||mip.height!=(std::max)(1u,height>>index)||
-      std::uint64_t(mip.width)*pixel_bytes*mip.height>mip.bytes)return false;
-   levels.push_back(mip.data);pitches.push_back(mip.width*pixel_bytes);bytes+=std::uint64_t(mip.width)*pixel_bytes*mip.height;
+   if(mip.width!=(std::max)(1u,width>>index)||mip.height!=(std::max)(1u,height>>index)||
+      (expand?!native_owned_expand_level(source,index,chain[index]):
+       !mip.data||std::uint64_t(mip.width)*pixel_bytes*mip.height>mip.bytes))return false;
+   levels.push_back(expand?static_cast<const void*>(chain[index].data()):mip.data);
+   pitches.push_back(mip.width*pixel_bytes);bytes+=std::uint64_t(mip.width)*pixel_bytes*mip.height;
   }
-  if(FAILED(d3d12.prepare_texture(width,height,format,source.mip_count,levels.data(),pitches.data(),output.d3d12)))return false;
+  if(FAILED(d3d12.prepare_texture(width,height,expand?DXGI_FORMAT_B8G8R8A8_UNORM:format,source.mip_count,levels.data(),pitches.data(),output.d3d12)))return false;
  }
  // The values the render-thread branch stores for its cache entry.
  output.key=native_owned_mip_texture_key(source,generated);

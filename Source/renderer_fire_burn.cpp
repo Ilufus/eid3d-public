@@ -80,7 +80,7 @@ struct TreeCrown { bool valid = false, stump = false, crowned = false; float rad
 TreeCrown tree_crown(ResourceStore& store, const std::string& name) {
     TreeCrown out;
     ResourceFailure failure; ResourceBlob mod, bon; ModelCpuAsset model;
-    if (!store.resolve(name + ".mod", mod, failure) || !store.resolve(name + ".bon", bon, failure) ||
+    if (!store.resolve(name + ".mod", mod, failure) || !resolve_model_bones(store, name, bon, failure) ||
         !decode_model_resources(mod, bon, name, model, failure)) return out;
     std::vector<std::array<float,3>> place(model.nodes.size());
     float lo[2][3], hi[2][3];

@@ -688,7 +688,7 @@ template <class A> void fields(A&, MapMarkerBegin&) {}
 template <class A> void fields(A&, MapMarkerEnd&) {}
 template <class A> void fields(A&, MapMarkersDraw&) {}
 template <class A> void fields(A& a, ResourceMounts& v) {
-    scene_wire::fields_of(a, v.mounts.loose_roots, v.mounts.archives, v.mounts.archive_kinds,
+    scene_wire::fields_of(a, v.mounts.loose_roots, v.mounts.archives, v.mounts.archive_kinds, v.mounts.name_locale,
                           v.text_mounts.loose_roots, v.text_mounts.archives, v.text_mounts.archive_kinds,
                           v.data_mounts.loose_roots, v.data_mounts.archives, v.data_mounts.archive_kinds);
 }

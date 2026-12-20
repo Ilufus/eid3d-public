@@ -301,8 +301,10 @@ const char* retained_static_prepare_result_name(
 
 bool retained_static_node_selected(const StaticObjectSource& source,
     const ModelCpuAsset& model, std::size_t index) noexcept {
+    // A node whose figure or bone is missing from the model is not drawn.
+    if (index >= model.nodes.size() || !model.nodes[index].figure.shape_count ||
+        !model.nodes[index].transform_available) return false;
     if (source.part_names.empty()) return true;
-    if (index >= model.nodes.size()) return false;
     const std::string& name = model.nodes[index].name;
     return std::any_of(source.part_names.begin(), source.part_names.end(),
         [&](const std::string& part) {
@@ -346,7 +348,8 @@ const char* retained_static_structure_omission(
         const ModelLink& link = model->second->links[index];
         if (link.parent_index != UINT_MAX && link.parent_index >= index)
             return "parent_order";
-        if (node.bone_positions.size() != 3u && node.bone_positions.size() != 24u)
+        if (node.transform_available &&
+            node.bone_positions.size() != 3u && node.bone_positions.size() != 24u)
             return "figure_structure";
         if (!retained_static_node_selected(source, *model->second, index)) continue;
         drawn = true;
@@ -559,6 +562,7 @@ bool prepare_retained_static_candidate(
             const FigureCpuAsset& figure = source_node.figure;
             // A node outside the MOB part list contributes only its offset.
             const bool drawn = retained_static_node_selected(object, model, index);
+            if (!source_node.transform_available) continue;  // nor is anything under it
             if ((source_node.bone_positions.size() != 3u && source_node.bone_positions.size() != 24u) ||
                 (drawn && (figure.signature != (figure.shape_count == 1u ? kFigureSignature1 : kFigureSignature8) ||
                 (figure.shape_count != 1u && figure.shape_count != 8u) || figure.position_groups == 0 ||

@@ -765,6 +765,8 @@ struct TerrainSceneContract {
     std::array<std::uint8_t,5> free_stock, light_stock;
     std::array<std::uint8_t,10> world_stock;
     std::array<std::uint8_t,9> scene_stock;
+    // The generator the game's own tile animation draws from, and its refill.
+    std::uint32_t random_object, random_refill;
 };
 
 const TerrainSceneContract& terrain_scene_contract() noexcept {
@@ -776,7 +778,8 @@ const TerrainSceneContract& terrain_scene_contract() noexcept {
         {{0x83,0xec,0x0c,0x53,0x55,0x56}},{{0x55,0x8b,0xec,0x83,0xec,0x6c}},
         {{0x51,0x53,0x55,0x56,0x8b,0xf1}},{{0x83,0xec,0x08,0x53,0x55}},
         {{0x83,0xec,0x10,0x53,0x55}},{{0x83,0xec,0x50,0x53,0x8b,0x1d,0,0,0,0}},
-        {{0x55,0x8b,0xec,0x81,0xec,0xa4,0x00,0x00,0x00}}};
+        {{0x55,0x8b,0xec,0x81,0xec,0xa4,0x00,0x00,0x00}},
+        kRandomObjectRva,kRandomIsaacEntryRva};
     static constexpr TerrainSceneContract lia{
         kLiaTerrainSceneEntryRvas[0],kLiaTerrainRangeCallerRva,kLiaTerrainSceneEntryRvas[1],kLiaTerrainSceneEntryRvas[2],
         kLiaTerrainSceneEntryRvas[3],kLiaTerrainSceneEntryRvas[4],kLiaTerrainSceneEntryRvas[5],
@@ -784,7 +787,8 @@ const TerrainSceneContract& terrain_scene_contract() noexcept {
         kLiaTerrainSceneEntryRvas[9],kLiaTerrainSceneEntryRvas[10],kLiaScenePrefixGpuSlotRva,
         kLiaTerrainLightCallRvas,6,8,kLiaTerrainRangePrefix,kLiaTerrainSegmentPrefix,
         kLiaTerrainShiftPrefix,kLiaTerrainFreePrefix,kLiaTerrainLightPrefix,
-        kLiaTerrainWorldPrefix,kLiaTerrainScenePrefix};
+        kLiaTerrainWorldPrefix,kLiaTerrainScenePrefix,
+        kLiaRandomObjectRva,kLiaRandomRefillRva};
     return running_game_sites().report.engine == GameEngine::lia ? lia : base;
 }
 
@@ -8108,7 +8112,7 @@ ObjectPlanExecutionStatus execute_owned_preview_render_plan(
                 part.lighting=current.context.lighting;
                 part.material_flags=material_flags;
                 const auto* image=g_object_suffix_image;
-                const auto* manager=image?reinterpret_cast<const std::uint8_t* const*>(image+kRenderStateManagerGlobalRva):nullptr;
+                const auto* manager=image?reinterpret_cast<const std::uint8_t* const*>(image+object_frame_contract().state_manager_slot_rva):nullptr;
                 part.wound=object_render_wound_surface_for_set(active_set,
                     active_wound_surface_interface(manager,static_cast<const std::uint8_t*>(owner)));
                 if (part.wound) {
@@ -10466,7 +10470,13 @@ bool visual_figure_resource(const std::string& name, ResourceBlob& blob,
     if (!visual_named_resource(HudResourceRole::figure, name, blob, generation,
             failure, &native_missing, predicate, false, appearance, container)) {
         if (!native_missing || (!container && !bone_container) ||
-            !visual_loose_model_container(name, blob, generation, failure)) return false;
+            !visual_loose_model_container(name, blob, generation, failure)) {
+            if (!native_missing || !bone_container || failure.code != ResourceFailureCode::not_found) return false;
+            // A model may lack its .bon, and the game then draws it without:
+            // no bytes, which the skeleton decoder takes as no bones.
+            blob = {};
+            failure = {};
+        }
         if (predicate) *predicate = nullptr;   // found unpacked: no failure stands
     }
     // Only the appearance owner extends the store's weak backing: the published
@@ -11212,7 +11222,7 @@ bool visual_completed_skeleton(void* object,
             predicate, appearance, appearance_backings) ||
         !visual_figure_resource(mask+".bon", bones, bone_generation, failure,
             predicate, appearance, appearance_backings) ||
-        model_generation != bone_generation) return visual_failure(predicate, "skeleton.resource_generation");
+        (bones.bytes && model_generation != bone_generation)) return visual_failure(predicate, "skeleton.resource_generation");
     VisualAssetLookupDiagnostic lookup{};
     {
         AppearanceTimingScope timing(appearance ?
@@ -15484,7 +15494,7 @@ std::shared_ptr<const VisualAssemblyAsset> build_server_seed_assembly(
     if (!visual_figure_resource(source.mask+".mod", model, model_generation, failure,
             nullptr, nullptr, &backings) ||
         !visual_figure_resource(source.mask+".bon", bones, bone_generation, failure,
-            nullptr, nullptr, &backings) || model_generation != bone_generation) {
+            nullptr, nullptr, &backings) || (bones.bytes && model_generation != bone_generation)) {
         reason = "model_resource";
         return nullptr;
     }
@@ -18288,12 +18298,12 @@ bool exact_random_1_to_1000(std::uint32_t& result) {
     result = 0;
     __try {
         auto* image = static_cast<std::uint8_t*>(static_cast<void*>(GetModuleHandleA(nullptr)));
-        auto* object = image + kRandomObjectRva;
+        auto* object = image + terrain_scene_contract().random_object;
         auto& count = *reinterpret_cast<std::uint32_t*>(object + 4);
         const std::uint32_t previous = count--;
         if (previous == 0) {
             using Isaac = void (__thiscall*)(void*);
-            reinterpret_cast<Isaac>(image + kRandomIsaacEntryRva)(object);
+            reinterpret_cast<Isaac>(image + terrain_scene_contract().random_refill)(object);
             count = 255;
         }
         const auto* values = reinterpret_cast<const std::uint32_t*>(object + 8);

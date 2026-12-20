@@ -55,6 +55,8 @@ std::string native_owned_mip_texture_key(const NativeOwnedTextureView& source, b
 // The DXGI format of an uncompressed owned format (UNKNOWN for the rest) and
 // its bytes per pixel.
 DXGI_FORMAT native_owned_uncompressed_format(NativeOwnedTextureFormat format, UINT& pixel_bytes) noexcept;
+// One level of an uncompressed source as BGRA8. False when its data is short.
+bool native_owned_expand_level(const NativeOwnedTextureView& source, UINT index, std::vector<std::uint32_t>& level);
 // The generated chain of a one-level uncompressed source: level 0 expanded
 // to BGRA8, then each level the 2x2 box of the one above (clamped at odd
 // edges, rounded), down to 1x1. False when the source does not qualify.

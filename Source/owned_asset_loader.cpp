@@ -236,14 +236,12 @@ bool visual_surface_raw_alpha(const OwnedVisualSurface& surface,
 namespace {
 
 constexpr std::uint32_t kMobMain = 0x0000a000u;
-constexpr std::uint32_t kMobQuest = 0x0000d000u;
-constexpr std::uint32_t kMobZonal = 0x0000c000u;
+constexpr std::uint32_t kMobWorldSettings = 0x0000abd0u;
+constexpr std::uint32_t kMobDiplomacy = 0xddddddd1u;
 constexpr std::uint32_t kMobObjects = 0x0000b000u;
 constexpr std::uint32_t kMobObject = 0x0000b001u;
 constexpr std::uint32_t kMobUnit = 0xbbbb0000u;
-constexpr std::uint32_t kMobUnitLogic = 0xbbbc0000u;
 constexpr std::uint32_t kMobLever = 0xbbac0000u;
-constexpr std::uint32_t kMobTrap = 0xbbab0000u;
 
 constexpr std::uint32_t kFieldParts = 0x0000b00du;
 constexpr std::uint32_t kFieldOwner = 0x0000b011u;
@@ -266,10 +264,13 @@ constexpr std::uint32_t kFieldShape = 0x0000b00cu;
 constexpr std::uint32_t kFig1 = 0x31474946u;
 constexpr std::uint32_t kMmp = 0x00504d4du;
 constexpr std::uint32_t kDxt1 = 0x31545844u;
+constexpr std::uint32_t kDxt2 = 0x32545844u;
 constexpr std::uint32_t kDxt3 = 0x33545844u;
+constexpr std::uint32_t kDxt4 = 0x34545844u;
 constexpr std::uint32_t kDxt5 = 0x35545844u;
 constexpr std::uint32_t kPnt3 = 0x33544e50u;
 constexpr std::uint32_t kRgb565 = 0x00005650u;
+constexpr std::uint32_t kRgb555 = 0x00005550u;
 constexpr std::uint32_t kArgb1555 = 0x00005551u;
 constexpr std::uint32_t kArgb4444 = 0x00004444u;
 constexpr std::uint32_t kArgb8888 = 0x00008888u;
@@ -414,7 +415,8 @@ bool checked_multiply(std::uint64_t left, std::uint64_t right,
 bool decode_pnt3_fresh_zero(const std::uint8_t* encoded,
                             std::size_t encoded_bytes,
                             std::uint32_t width, std::uint32_t height,
-                            std::vector<std::uint8_t>& decoded) noexcept {
+                            std::vector<std::uint8_t>& decoded, bool& cut) noexcept {
+    cut = false;
     std::uint64_t pixel_count64 = 0;
     std::uint64_t output_bytes64 = 0;
     if (!encoded || !width || !height ||
@@ -431,31 +433,32 @@ bool decode_pnt3_fresh_zero(const std::uint8_t* encoded,
         return false;
     }
 
+    // The shipped layer loop (2dintmmx.dll): four pixels copied, or a skip when
+    // the first has no alpha but a value. A skip moves the output by that many
+    // bytes, of any size, and takes a sixteenth of it, rounded down, off the
+    // groups left. It never looks at the encoded length. A skip past the end
+    // leaves the picture for good, so the rest stays empty (mod skins do this).
     std::size_t source = 0;
     std::size_t destination = 0;
-    while (destination < output_bytes) {
-        if (source > encoded_bytes || encoded_bytes - source < 4u)
-            return false;
+    for (std::uint64_t groups = pixel_count64 / 4u; groups && destination < output_bytes;) {
+        if (encoded_bytes - source < 4u) { cut = true; break; }
         std::uint32_t first = 0;
         std::memcpy(&first, encoded + source, sizeof(first));
         if ((first >> 24u) != 0u || first == 0u) {
-            if (encoded_bytes - source < 16u ||
-                output_bytes - destination < 16u)
-                return false;
-            std::memcpy(decoded.data() + destination, encoded + source, 16u);
+            if (encoded_bytes - source < 16u) { cut = true; break; }
+            std::memcpy(decoded.data() + destination, encoded + source,
+                        (std::min)(std::size_t{16}, output_bytes - destination));
             source += 16u;
             destination += 16u;
+            --groups;
             continue;
         }
-
-        const std::uint32_t skip_bytes = first;
-        if (skip_bytes < 16u || (skip_bytes & 15u) != 0u ||
-            skip_bytes > output_bytes - destination)
-            return false;
+        if (first > output_bytes - destination || first / 16u > groups) { cut = true; break; }
         source += 4u;
-        destination += skip_bytes;
+        destination += first;
+        groups -= first / 16u;
     }
-    return source == encoded_bytes;
+    return true;
 }
 
 std::uint16_t read_u16(const std::uint8_t* bytes) noexcept {
@@ -493,71 +496,116 @@ bool finite(const std::array<float, 4>& value) noexcept {
         std::isfinite(value[2]) && std::isfinite(value[3]);
 }
 
+// Containers whose fields we use. Every other chunk (traps, torches, lights,
+// unit logic, scripts...) is one leaf of its stored length: the game leaves a
+// container only when its fields add up to exactly that length, so it is right
+// even where a field inside stores a wrong one (LiA bz21k.mob, zone8.mob).
 bool mob_container(std::uint32_t id) noexcept {
     switch (id) {
-    case kMobMain:
-    case kMobQuest:
-    case kMobZonal:
     case kMobObjects:
     case kMobObject:
     case kMobUnit:
-    case kMobUnitLogic:
     case kMobLever:
-    case kMobTrap:
         return true;
     default:
         return false;
     }
 }
 
+// A string list at offset: a count, then that many chunks, each of its own
+// stored length. Returns its bytes, 0 when it leaves the range.
+std::uint64_t mob_string_list_bytes(const std::vector<std::uint8_t>& bytes,
+                                    std::uint32_t offset, std::uint32_t end) noexcept {
+    if (end < offset || end - offset < 4u) return 0;
+    std::uint32_t cursor = offset + 4u;
+    for (std::uint32_t left = read_u32(bytes.data() + offset); left; --left) {
+        if (end - cursor < 8u) return 0;
+        const std::uint32_t total = read_u32(bytes.data() + cursor + 4u);
+        if (total < 8u || total > end - cursor) return 0;
+        cursor += total;
+    }
+    return cursor - offset;
+}
+
+// The bytes the game takes for a chunk, header included. It reads a typed
+// field by its type and never looks at the stored length; only strings and
+// the chunks it skips use that length. 0: the data leaves the parent.
+std::uint64_t mob_chunk_bytes(const std::vector<std::uint8_t>& bytes,
+                              std::uint32_t cursor, std::uint32_t end,
+                              std::uint32_t parent) noexcept {
+    const std::uint32_t id = read_u32(bytes.data() + cursor);
+    const auto list = [&](std::uint32_t before) -> std::uint64_t {
+        if (end - cursor < before) return 0;
+        const std::uint64_t size = mob_string_list_bytes(bytes, cursor + before, end);
+        return size ? before + size : 0;
+    };
+    if (parent == kMobMain) {
+        if (read_u32(bytes.data() + cursor + 4u) == 8u) return 8u;  // empty: the game reads no field
+        // Wind direction, then wind force, time, ambient and sunlight.
+        if (id == kMobWorldSettings) return 8u + (8u + 12u) + 4u * (8u + 4u);
+        // A 32x32 table of words, then the player names.
+        if (id == kMobDiplomacy) return list(8u + (8u + 4096u) + 8u);
+    }
+    if (parent == kMobObject || parent == kMobUnit || parent == kMobLever) {
+        switch (id) {
+        case kFieldNid: case kFieldType: case kFieldParentNid: return 8u + 4u;
+        case kFieldPosition: case kFieldShape: return 8u + 12u;
+        case kFieldQuaternion: return 8u + 16u;
+        case kFieldOwner: case kFieldQuest: case kFieldShadow: return 8u + 1u;
+        case kFieldParts: return list(8u);
+        }
+    }
+    if (parent == kMobLever) {
+        switch (id) {
+        case 0xbbac0002u: case 0xbbac0003u: case 0xbbac0004u:
+        case 0xbbac0007u: case 0xbbac0008u: return 8u + 1u;
+        case 0xbbac0006u: return 8u + 12u;  // science requirements
+        }
+    }
+    if (parent == kMobUnit) {
+        switch (id) {
+        case 0xbbbb0004u: return 8u + 172u;  // unit statistics
+        case 0xbbbb0005u: case 0xbbbb0006u: case 0xbbbb0007u:
+        case 0xbbbb0008u: case 0xbbbb0009u: return list(8u);  // equipment
+        case 0xbbbb000au: return 8u + 1u;
+        }
+    }
+    return read_u32(bytes.data() + cursor + 4);
+}
+
 bool parse_mob_chunks(const std::vector<std::uint8_t>& bytes,
                       std::uint32_t begin, std::uint32_t end,
-                      std::uint32_t depth,
+                      std::uint32_t parent,
                       std::vector<MobChunkRecord>& output,
                       ResourceFailure& failure) {
-    if (depth > 32) {
-        fail(failure, ResourceFailureCode::parse,
-             "MOB nesting exceeds 32 levels");
-        return false;
-    }
     std::uint32_t cursor = begin;
     while (cursor < end) {
-        // The game reads the file's root chunk and stops when it is consumed;
-        // top-level bytes after it, whole or partial, are never read.
-        if (depth == 0 && !output.empty() &&
-            (end - cursor < 8 || read_u32(bytes.data() + cursor + 4) < 8 ||
-             read_u32(bytes.data() + cursor + 4) > end - cursor)) {
-            char detail[96];
-            std::snprintf(detail, sizeof(detail), "%u trailing MOB bytes ignored, as the game does",
-                          end - cursor);
-            bridge_append_probe_event("mob_trailing_bytes", detail);
-            return true;
-        }
         if (end - cursor < 8) {
             fail(failure, ResourceFailureCode::parse,
                  "MOB has trailing bytes shorter than a chunk header");
             return false;
         }
-        const std::uint32_t id = read_u32(bytes.data() + cursor);
-        const std::uint32_t total = read_u32(bytes.data() + cursor + 4);
+        const std::uint64_t total = mob_chunk_bytes(bytes, cursor, end, parent);
         if (total < 8 || total > end - cursor) {
-            fail(failure, ResourceFailureCode::parse,
-                 "MOB chunk length is outside its parent");
+            char detail[112];
+            std::snprintf(detail, sizeof(detail), "MOB chunk %X at %u leaves its parent %X",
+                          read_u32(bytes.data() + cursor), cursor, parent);
+            fail(failure, ResourceFailureCode::parse, detail);
             return false;
         }
         MobChunkRecord record{};
-        record.id = id;
-        record.total_bytes = total;
+        record.id = read_u32(bytes.data() + cursor);
+        record.total_bytes = static_cast<std::uint32_t>(total);
         record.payload_offset = cursor + 8;
-        record.payload_bytes = total - 8;
-        if (mob_container(id) &&
-            !parse_mob_chunks(bytes, record.payload_offset, cursor + total,
-                              depth + 1, record.children, failure))
+        record.payload_bytes = record.total_bytes - 8;
+        if (mob_container(record.id) &&
+            !parse_mob_chunks(bytes, record.payload_offset, cursor + record.total_bytes,
+                              record.id, record.children, failure))
             return false;
+        cursor += record.total_bytes;
         output.push_back(std::move(record));
-        cursor += total;
     }
-    return cursor == end;
+    return true;
 }
 
 bool known_object_field(std::uint32_t id) noexcept {
@@ -689,7 +737,7 @@ void extract_static_objects(const std::vector<std::uint8_t>& bytes,
                 std::uint32_t cursor = parts ? parts->payload_offset + 4u : 0u;
                 const std::uint32_t end = parts ? parts->payload_offset + parts->payload_bytes : 0u;
                 for (std::uint32_t index = 0; index < part_count && !malformed; ++index) {
-                    if (end - cursor < 8u || read_u32(bytes.data() + cursor) != kFieldParts) {
+                    if (end - cursor < 8u) {
                         malformed = true;
                         break;
                     }
@@ -1045,10 +1093,23 @@ bool parse_mob_document(const ResourceBlob& blob, MobDocument& document,
     }
     document.identity = blob.identity;
     document.bytes = blob.bytes;
-    if (!parse_mob_chunks(*blob.bytes, 0,
-                          static_cast<std::uint32_t>(blob.bytes->size()), 0,
-                          document.roots, failure))
+    // The game reads one root chunk, whatever its id, and never looks at the
+    // bytes after it (shipped maps append their path graph there).
+    const auto file_bytes = static_cast<std::uint32_t>(blob.bytes->size());
+    MobChunkRecord root{};
+    if (file_bytes >= 8) {
+        root.id = read_u32(blob.bytes->data());
+        root.total_bytes = read_u32(blob.bytes->data() + 4);
+    }
+    if (root.total_bytes < 8 || root.total_bytes > file_bytes) {
+        fail(failure, ResourceFailureCode::parse, "MOB root chunk leaves the file");
         return false;
+    }
+    root.payload_offset = 8;
+    root.payload_bytes = root.total_bytes - 8;
+    if (!parse_mob_chunks(*blob.bytes, 8, root.total_bytes, kMobMain, root.children, failure))
+        return false;
+    document.roots.push_back(std::move(root));
     extract_static_objects(*blob.bytes, document.roots, objects, include_levers);
     // The game stores objects in a map keyed by NID: the last object in file
     // order with a given NID is created and earlier ones never are. Order by
@@ -1067,25 +1128,86 @@ bool parse_mob_document(const ResourceBlob& blob, MobDocument& document,
     return true;
 }
 
-bool parse_figure_asset(const ResourceBlob& blob, FigureCpuAsset& figure,
+namespace {
+// The game's older figure format, still shipped (base game ogre, waterfalls,
+// some items): no signature, six shapes, and each count stored in front of its
+// channel. Rewritten as FIG8 bytes. The six shapes blend as
+// lerp(lerp(o0,o1,s),o2,g) and lerp(lerp(o3,o4,s),o5,g), then by tall, which
+// as eight is o0 o1 o2 o2 o3 o4 o5 o5 (as for the old BON). Empty: truncated.
+std::vector<std::uint8_t> figure8_from_old(const std::vector<std::uint8_t>& old) {
+    static constexpr std::size_t shapes[8] = {0,1,2,2,3,4,5,5};
+    constexpr std::size_t old_bounds = 6u * 10u * 4u;
+    if (old.size() < 8u + old_bounds) return {};
+    struct Channel { std::size_t offset; std::uint32_t count; };
+    std::size_t cursor = 8u + old_bounds;
+    bool valid = true;
+    const auto channel = [&](std::size_t width) -> Channel {
+        if (!valid || old.size() - cursor < 4u) { valid = false; return {}; }
+        const std::uint32_t count = read_u32(old.data() + cursor);
+        cursor += 4u;
+        if (count > (old.size() - cursor) / width) { valid = false; return {}; }
+        const Channel result{cursor, count};
+        cursor += count * width;
+        return result;
+    };
+    const Channel positions = channel(6u * 12u * 4u), normals = channel(64u), maps = channel(8u);
+    (void)channel(52u);  // faces, which the game skips
+    const Channel components = channel(6u), morphs = channel(4u), indices = channel(2u);
+    if (!valid) return {};
+    std::vector<std::uint8_t> out;
+    out.reserve(old.size() + old.size() / 3u + 128u);
+    const auto word = [&](std::uint32_t value) {
+        for (unsigned shift = 0; shift < 32u; shift += 8u) out.push_back(std::uint8_t(value >> shift));
+    };
+    const auto copy = [&](std::size_t offset, std::size_t size) {
+        out.insert(out.end(), old.begin() + offset, old.begin() + offset + size);
+    };
+    for (const std::uint32_t value : {kFigureSignature8, positions.count, normals.count, maps.count,
+            indices.count, components.count, morphs.count, std::uint32_t{0}})
+        word(value);
+    copy(0, 8);  // material and texture ids
+    for (std::size_t set = 0; set < 3u; ++set)  // centre, minimum, maximum
+        for (const std::size_t shape : shapes) copy(8u + (set * 6u + shape) * 12u, 12u);
+    for (const std::size_t shape : shapes) copy(8u + 18u * 12u + shape * 4u, 4u);
+    for (std::uint32_t group = 0; group < positions.count; ++group)
+        for (std::size_t axis = 0; axis < 3u; ++axis)
+            for (const std::size_t shape : shapes)
+                copy(positions.offset + group * 288u + (axis * 6u + shape) * 16u, 16u);
+    copy(normals.offset, normals.count * 64u);
+    copy(maps.offset, maps.count * 8u);
+    copy(indices.offset, indices.count * 2u);
+    copy(components.offset, components.count * 6u);
+    copy(morphs.offset, morphs.count * 4u);
+    return out;
+}
+} // namespace
+
+bool parse_figure_asset(const ResourceBlob& source, FigureCpuAsset& figure,
                         ResourceFailure& failure) {
     figure = {};
-    if (!blob.bytes || blob.bytes->size() < 40) {
+    if (!source.bytes || source.bytes->size() < 40) {
         fail(failure, ResourceFailureCode::parse, "FIG header is truncated");
         return false;
     }
+    ResourceBlob blob = source;
+    if ((read_u32(source.bytes->data()) & 0x00ffffffu) != (kFig1 & 0x00ffffffu)) {
+        try {
+            blob.bytes = std::make_shared<std::vector<std::uint8_t>>(figure8_from_old(*source.bytes));
+        } catch (...) {
+            fail(failure, ResourceFailureCode::parse, "old FIG allocation failed");
+            return false;
+        }
+        if (blob.bytes->empty()) {
+            fail(failure, ResourceFailureCode::parse,
+                 "FIG has no signature and is no complete old-format figure");
+            return false;
+        }
+    }
     const auto& bytes = *blob.bytes;
     // The game tests only the "FIG" prefix: exactly "FIG8" has eight shapes
-    // and every other fourth byte is read as one shape. A file without the
-    // prefix is the game's older headerless format, which we do not decode.
+    // and every other fourth byte is read as one shape.
     const std::uint32_t signature = read_u32(bytes.data());
-    const std::uint32_t shape_count = (signature & 0x00ffffffu) != (kFig1 & 0x00ffffffu) ? 0u :
-        signature == kFigureSignature8 ? 8u : 1u;
-    if (!shape_count) {
-        fail(failure, ResourceFailureCode::parse,
-             "FIG uses the older headerless figure format, which is not decoded");
-        return false;
-    }
+    const std::uint32_t shape_count = signature == kFigureSignature8 ? 8u : 1u;
     const std::uint32_t position_groups = read_u32(bytes.data() + 4);
     const std::uint32_t normal_groups = read_u32(bytes.data() + 8);
     const std::uint32_t texture_count = read_u32(bytes.data() + 12);
@@ -1503,14 +1625,17 @@ static bool parse_texture_asset_impl(const ResourceBlob& blob,
         read_u32(bytes.data() + 32), read_u32(bytes.data() + 44),
         read_u32(bytes.data() + 56), read_u32(bytes.data() + 68)};
     const std::uint32_t user_offset = read_u32(bytes.data() + 72);
-    if (generated && (texture.format_signature != kArgb8888 ||
-                      texture.bit_count != 32u || mip_count != 3u)) {
+    // The producer writes 16-bit colour or, with the addon, 32-bit, and its
+    // caller picks the level count. The exact size is checked at the end.
+    if (generated && !((texture.format_signature == kArgb8888 && texture.bit_count == 32u) ||
+                       ((texture.format_signature == kRgb565 || texture.format_signature == kArgb1555 ||
+                         texture.format_signature == kArgb4444) && texture.bit_count == 16u))) {
         fail(failure, ResourceFailureCode::parse,
              "generated MMP does not match the supported completed producer");
         return false;
     }
-    if (!texture.width || !texture.height || !mip_count ||
-        (texture.format_signature != kPnt3 && mip_count > 32u)) {
+    if (!texture.width || !texture.height ||
+        (texture.format_signature != kPnt3 && (!mip_count || mip_count > 32u))) {
         fail(failure, ResourceFailureCode::parse,
              "MMP dimensions or mip count are invalid");
         return false;
@@ -1526,6 +1651,7 @@ static bool parse_texture_asset_impl(const ResourceBlob& blob,
             return false;
         }
         break;
+    case kDxt2:  // DXT3's blocks; the game blends both alike
     case kDxt3:
         texture.format = MmpFormat::dxt3;
         block_bytes = 16;
@@ -1535,6 +1661,7 @@ static bool parse_texture_asset_impl(const ResourceBlob& blob,
             return false;
         }
         break;
+    case kDxt4:  // DXT5's blocks
     case kDxt5:
         // The game uploads any DXTn the device exposes; D3D11 always has BC3.
         texture.format = MmpFormat::dxt5;
@@ -1548,10 +1675,11 @@ static bool parse_texture_asset_impl(const ResourceBlob& blob,
     case kPnt3:
         {
         std::uint64_t pixel_count = 0;
-        if (texture.bit_count != 32u || mip_count == 0u || user_offset != 0u ||
+        // The level count holds the encoded length here, which the game never
+        // reads; the pixels follow the header whatever the user-data field says.
+        if (texture.bit_count != 32u ||
             !checked_multiply(texture.width, texture.height, pixel_count) ||
-            (pixel_count & 3u) != 0u ||
-            mip_count > bytes.size() - kMmpHeaderBytes) {
+            (pixel_count & 3u) != 0u) {
             fail(failure, ResourceFailureCode::parse,
                  "MMP PNT3 compressed span is invalid");
             texture = {};
@@ -1559,15 +1687,17 @@ static bool parse_texture_asset_impl(const ResourceBlob& blob,
         }
             const std::size_t encoded_offset = kMmpHeaderBytes;
             std::vector<std::uint8_t> decoded;
-            if (encoded_offset + mip_count != bytes.size() ||
-                !decode_pnt3_fresh_zero(bytes.data() + encoded_offset,
-                                        mip_count, texture.width,
-                                        texture.height, decoded)) {
+            bool cut = false;
+            if (!decode_pnt3_fresh_zero(bytes.data() + encoded_offset,
+                                        bytes.size() - encoded_offset, texture.width,
+                                        texture.height, decoded, cut)) {
                 fail(failure, ResourceFailureCode::parse,
-                     "MMP PNT3 stream is malformed or not exact");
+                     "MMP PNT3 output allocation failed");
                 texture = {};
                 return false;
             }
+            if (cut) bridge_append_probe_event("mmp_truncated", (blob.identity.canonical_name +
+                ": PNT3 data leaves the picture; the rest stays empty").c_str());
             std::shared_ptr<std::vector<std::uint8_t>> owned;
             try {
                 owned = std::make_shared<std::vector<std::uint8_t>>(
@@ -1588,6 +1718,7 @@ static bool parse_texture_asset_impl(const ResourceBlob& blob,
             return true;
         }
     case kRgb565: texture.format = MmpFormat::rgb565; break;
+    case kRgb555:  // its unused top bit becomes opaque alpha below
     case kArgb1555: texture.format = MmpFormat::argb1555; break;
     case kArgb4444: texture.format = MmpFormat::argb4444; break;
     case kArgb8888: texture.format = MmpFormat::argb8888; break;
@@ -1596,7 +1727,7 @@ static bool parse_texture_asset_impl(const ResourceBlob& blob,
              "MMP pixel format is not established for this slice");
         return false;
     }
-    if (!block_bytes && texture.bit_count != 16 && texture.bit_count != 32) {
+    if (!block_bytes && texture.bit_count != (texture.format == MmpFormat::argb8888 ? 32u : 16u)) {
         fail(failure, ResourceFailureCode::parse,
              "MMP uncompressed bit count is inconsistent");
         return false;
@@ -1610,6 +1741,7 @@ static bool parse_texture_asset_impl(const ResourceBlob& blob,
         return false;
     }
     texture.texel_offset = static_cast<std::uint32_t>(cursor);
+    std::shared_ptr<const std::vector<std::uint8_t>> texels = blob.bytes;
     std::uint32_t width = texture.width;
     std::uint32_t height = texture.height;
     try { texture.mips.reserve(mip_count); } catch (...) {
@@ -1637,7 +1769,24 @@ static bool parse_texture_asset_impl(const ResourceBlob& blob,
             }
         }
         std::uint64_t end = 0;
-        if (!checked_add(cursor, level_bytes, end) || end > bytes.size() ||
+        if (!generated && checked_add(cursor, level_bytes, end) && end > bytes.size() &&
+            texture.width <= 4096u && texture.height <= 4096u) {
+            // The game never checks the member size and reads on past it. Keep
+            // what the file has: the levels before this one, or a first level
+            // whose missing end stays empty (Universal-Mod dog03 stores half).
+            bridge_append_probe_event("mmp_truncated", (blob.identity.canonical_name +
+                ": level " + std::to_string(level) + " runs past the file").c_str());
+            if (level) break;
+            try {
+                auto padded = std::make_shared<std::vector<std::uint8_t>>(bytes);
+                padded->resize(static_cast<std::size_t>(end));
+                texels = std::move(padded);
+            } catch (...) {
+                fail(failure, ResourceFailureCode::parse, "MMP padding allocation failed");
+                return false;
+            }
+        }
+        if (!checked_add(cursor, level_bytes, end) || end > texels->size() ||
             cursor > (std::numeric_limits<std::uint32_t>::max)() ||
             level_bytes > (std::numeric_limits<std::uint32_t>::max)()) {
             fail(failure, ResourceFailureCode::parse,
@@ -1672,7 +1821,17 @@ static bool parse_texture_asset_impl(const ResourceBlob& blob,
             return false;
         }
     }
-    texture.source = blob.bytes;
+    if (texture.format_signature == kRgb555) {
+        try {
+            auto opaque = std::make_shared<std::vector<std::uint8_t>>(*texels);
+            for (std::size_t at = texture.texel_offset + 1u; at < opaque->size(); at += 2u) (*opaque)[at] |= 0x80u;
+            texels = std::move(opaque);
+        } catch (...) {
+            fail(failure, ResourceFailureCode::parse, "MMP 555 allocation failed");
+            return false;
+        }
+    }
+    texture.source = std::move(texels);
     texture.value_source = source;
     establish_texture_alpha(texture);
     failure = {};
@@ -2816,6 +2975,15 @@ bool sample_terrain_height(const TerrainCpuAsset& terrain, float x, float y,
     return true;
 }
 
+bool resolve_model_bones(const ResourceStore& store, const std::string& name,
+                         ResourceBlob& bones, ResourceFailure& failure) {
+    if (store.resolve(name + ".bon", bones, failure)) return true;
+    bones = {};
+    if (failure.code != ResourceFailureCode::not_found) return false;
+    failure = {};
+    return true;
+}
+
 bool decode_model_asset(const ResourceStore& store,
                         const std::string& visual_reference,
                         ModelCpuAsset& model, ResourceFailure& failure) {
@@ -2834,7 +3002,7 @@ bool decode_model_asset(const ResourceStore& store,
     ResourceBlob mod_blob;
     ResourceBlob bone_blob;
     if (!store.resolve(visual_reference + ".mod", mod_blob, failure) ||
-        !store.resolve(visual_reference + ".bon", bone_blob, failure))
+        !resolve_model_bones(store, visual_reference, bone_blob, failure))
         return false;
     return decode_model_resources(mod_blob, bone_blob, visual_reference,
                                   model, failure);
@@ -2855,8 +3023,13 @@ bool decode_model_resources(const ResourceBlob& mod_blob,
     for (ModelNodeCpuAsset& node : model.nodes) {
         ResourceBlob fig_blob;
         if (!mod_archive.resolve(node.name, fig_blob, failure) ||
-            !parse_figure_asset(fig_blob, node.figure, failure))
-            return false;
+            !parse_figure_asset(fig_blob, node.figure, failure)) {
+            // The game warns, leaves this part out and draws the others.
+            bridge_append_probe_event("model_part_missing",
+                (visual_reference + "/" + node.name + ": " + failure.message).c_str());
+            node.figure = {};
+            continue;
+        }
         model.static_shape_parameterized |= node.figure.shape_count == 8;
     }
     model.visual_reference = visual_reference;
@@ -2903,7 +3076,8 @@ bool decode_model_skeleton_resources(const ResourceBlob& model_blob,
     MemoryResourceArchive models, bones;
     ResourceBlob links;
     ModelCpuAsset result;
-    if (!models.open(model_blob, failure) || !bones.open(bone_blob, failure) ||
+    const bool has_bones = bone_blob.bytes || bone_blob.slice;
+    if (!models.open(model_blob, failure) || (has_bones && !bones.open(bone_blob, failure)) ||
         !models.resolve(visual_reference, links, failure)) return false;
     if (!parse_lnk(links, result.links, failure)) {
         // an engine function reads its stored count unchecked from
@@ -2926,11 +3100,13 @@ bool decode_model_skeleton_resources(const ResourceBlob& model_blob,
         ModelNodeCpuAsset node;
         node.name = link.child;
         // An unnamed node (kept like the game's list) has no BON to find.
-        if (link.child.empty() || !bones.resolve(link.child, selected, failure)) {
-            if (!link.child.empty() && failure.code != ResourceFailureCode::not_found) return false;
-            // The shipped loader retains missing-BON nodes. Their transform
-            // is not established, so retain identity without inventing one.
-            node.transform_available = false;
+        if (link.child.empty() || !has_bones || !bones.resolve(link.child, selected, failure)) {
+            if (!link.child.empty() && has_bones && failure.code != ResourceFailureCode::not_found) return false;
+            // The game keeps a node without a bone. A root never uses its
+            // bone; a child's place is then whatever memory held, so only
+            // the child (and what hangs on it) stays without a transform.
+            node.transform_available = !link.child.empty() && link.parent_index == UINT_MAX;
+            if (node.transform_available) node.bone_positions.assign(3, 0.0f);
         } else {
             const std::size_t size = selected.bytes ? selected.bytes->size() : 0;
             if (size != 12 && size != 72 && size != 96) {
@@ -3184,7 +3360,7 @@ bool decode_animation_clip(const ResourceBlob& selected_clip,
         std::uint64_t bytes = 0;
         for (const auto& name : names) {
             ResourceIdentity identity;
-            if (!archive.locate(name,identity,failure)) return false;
+            if (!archive.locate(name,identity,failure)) continue;
             // Frame arrays cannot exceed their validated encoded track. Also
             // charge the retained map value, key, identity and tree links.
             bytes += identity.bytes + sizeof(decltype(result.tracks)::value_type) +
@@ -3200,8 +3376,16 @@ bool decode_animation_clip(const ResourceBlob& selected_clip,
     for (const std::string& name : names) {
         ResourceBlob blob{};
         AnimationTrackAsset track{};
-        if (!archive.resolve(name, blob, failure,budget) ||
-            !parse_animation_track(blob, track, failure)) return false;
+        ResourceIdentity identity;
+        if (!archive.locate(name, identity, failure)) continue;  // no lookup reaches it
+        if (!archive.resolve(name, blob, failure,budget)) return false;
+        if (!parse_animation_track(blob, track, failure)) {
+            // The game asks the clip only for its skeleton's nodes; a stray
+            // file in it (Classic-mod unorwi has a shortcut) does not matter.
+            bridge_append_probe_event("anm_member_skipped",
+                (selected_clip.identity.canonical_name + "/" + name + ": " + failure.message).c_str());
+            continue;
+        }
         result.tracks.emplace(name, std::move(track));
     }
     clip = std::move(result);

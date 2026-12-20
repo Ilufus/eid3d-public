@@ -750,6 +750,12 @@ bool configuration(const wchar_t* game_registry_key, ResourceStoreConfig& mounts
         }
         if (!derive_owned_resource_mounts(work, resources, addon, config, mounts, failure, &text_mounts, &data_mounts))
             return false;
+        wchar_t locale[64] = L"english";  // the game's default
+        DWORD locale_bytes = sizeof(locale);
+        if (RegGetValueW(HKEY_CURRENT_USER, child_path(game_registry_key, L"Game Specific Settings").c_str(),
+                L"Font CharSet", RRF_RT_REG_SZ, nullptr, locale, &locale_bytes) != ERROR_SUCCESS)
+            wcscpy_s(locale, L"english");
+        for (const wchar_t letter : std::wstring(locale)) mounts.name_locale += letter < 0x80 ? static_cast<char>(letter) : '?';
     }
     // A configured archive that is missing stays in the game's list, empty
     // (the archive registration ignores the open result): drop it.
@@ -951,6 +957,7 @@ void owned_resource_runtime_acquire(const wchar_t* game_registry_key) noexcept {
             log_loader_failure(failure.message.c_str());
             return;
         }
+        set_resource_name_locale(mounts.name_locale);
         auto loader = std::make_shared<OwnedResourceLoader>();
         if (!loader->start(2, failure)) {
             loader->shutdown();
@@ -986,6 +993,17 @@ bool owned_data_resource_mounts(ResourceStoreConfig& mounts) {
     return !mounts.archives.empty();
 }
 
+// Once per failed load: the map then has no owned terrain or objects from it.
+static void report_map_source_failed(const std::string& resource,
+                                     const OwnedMapSnapshot* snapshot) noexcept {
+    try {
+        std::string detail = resource + ":";
+        if (!snapshot) detail += " the loader did not publish it";
+        else for (const std::string& item : snapshot->failures) detail += " " + item;
+        bridge_append_probe_event("owned_map_source_failed", detail.c_str());
+    } catch (...) {}
+}
+
 void owned_resource_runtime_poll() noexcept {
     RuntimeState& state = runtime();
     if (!state.polling.load(std::memory_order_acquire)) return;
@@ -999,9 +1017,10 @@ void owned_resource_runtime_poll() noexcept {
     ResourceFailure failure{};
     write_owned_loader_receipt(*snapshot, failure);
     if (auto slim = core_slim_source(snapshot)) snapshot = std::move(slim);
-    if (!snapshot->mob ||
-        (state.active.role == MobSourceRole::main && !snapshot->terrain) ||
-        !state.scene.publish_source(state.active.transaction, snapshot)) {
+    const bool incomplete = !snapshot->mob ||
+        (state.active.role == MobSourceRole::main && !snapshot->terrain);
+    if (incomplete) report_map_source_failed(state.active.resource, snapshot.get());
+    if (incomplete || !state.scene.publish_source(state.active.transaction, snapshot)) {
         state.scene.abandon_source(state.active.transaction);
     }
     retire_active(state);
@@ -1055,6 +1074,7 @@ void owned_resource_runtime_adopt_mounts(const ResourceStoreConfig& mounts,
     RuntimeState& state = runtime();
     std::lock_guard<std::mutex> guard(state.lock);
     try {
+        set_resource_name_locale(mounts.name_locale);
         state.mounts = mounts;
         state.text_mounts = text_mounts;
         state.data_mounts = data_mounts;
@@ -1215,6 +1235,8 @@ void retained_static_finish_source(
                 !state.users || state.loader != loader ||
                 !active_matches(state.active, transaction, expected.token)) {
                 if (state.active.transaction == transaction) {
+                    if (wait_result != OwnedResourceWaitResult::shutdown)
+                        report_map_source_failed(expected.resource, nullptr);
                     state.scene.abandon_source(transaction);
                     retire_active(state);
                     start_next_load(state);
@@ -1224,6 +1246,8 @@ void retained_static_finish_source(
             ResourceFailure failure{};
             write_owned_loader_receipt(*snapshot, failure);
             if (auto slim = core_slim_source(snapshot)) snapshot = std::move(slim);
+            if (!snapshot->mob || !snapshot->terrain)
+                report_map_source_failed(expected.resource, snapshot.get());
             if (!snapshot->mob || !snapshot->terrain ||
                 !state.scene.publish_source(transaction, snapshot))
                 state.scene.abandon_source(transaction);

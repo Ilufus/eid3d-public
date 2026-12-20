@@ -819,6 +819,10 @@ bool decode_animation_clip(const ResourceBlob& selected_clip,
                            ResourceFailure& failure, const ResourceStore* budget = nullptr);
 // The caller supplies the exact selected outer resources. This overload never
 // chooses mounts, invokes a native loader, or changes a cached ADB selection.
+// <name>.bon, which a model may lack: bones is then empty, as the decoders
+// below accept.
+bool resolve_model_bones(const ResourceStore& store, const std::string& name,
+                         ResourceBlob& bones, ResourceFailure& failure);
 bool decode_model_resources(const ResourceBlob& model_container,
                             const ResourceBlob& bone_container,
                             const std::string& visual_reference,

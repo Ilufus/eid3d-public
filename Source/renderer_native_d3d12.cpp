@@ -3062,8 +3062,13 @@ HRESULT Renderer::get_native_owned_texture_d3d12(const NativeOwnedTextureView& s
  }
  // Authored levels upload from level `skip` (the budget's top levels left out).
  const UINT kept=source.mip_count>skip?skip:0u;
+ // 16-bit formats are optional: a device that cannot sample one gets BGRA8.
+ bool expand=false;
+ if(pixel_bytes==2){const auto preparer=d3d12_->preparer();expand=preparer&&!preparer->sampling_supported(format);}
+ std::vector<std::uint32_t> expanded;
  D3D12TextureRef texture;
- HRESULT hr=d3d12_->create_texture((std::max)(1u,width>>kept),(std::max)(1u,height>>kept),format,texture,source.mip_count-kept);
+ HRESULT hr=d3d12_->create_texture((std::max)(1u,width>>kept),(std::max)(1u,height>>kept),expand?DXGI_FORMAT_B8G8R8A8_UNORM:format,
+  texture,source.mip_count-kept);
  if(FAILED(hr))return fail(hr,"texture.create");
  for(UINT index=0;index<source.mip_count;++index){
   const NativeOwnedTextureMip& mip=source.mips[index];
@@ -3071,7 +3076,11 @@ HRESULT Renderer::get_native_owned_texture_d3d12(const NativeOwnedTextureView& s
   const UINT row_pitch=block_bytes?(std::max)(1u,(mip.width+3u)/4u)*block_bytes:mip.width*pixel_bytes;
   const UINT rows=block_bytes?(std::max)(1u,(mip.height+3u)/4u):mip.height;
   if(std::uint64_t(row_pitch)*rows>mip.bytes)return fail(E_INVALIDARG,"texture.mip_bytes");
-  if(index>=kept&&FAILED(hr=d3d12_->write_texture(*texture,RECT{0,0,LONG(mip.width),LONG(mip.height)},mip.data,row_pitch,index-kept)))return fail(hr,"texture.write");
+  if(index<kept)continue;
+  if(expand)try{if(!native_owned_expand_level(source,index,expanded))return fail(E_INVALIDARG,"texture.mip_bytes");}
+   catch(const std::bad_alloc&){return fail(E_OUTOFMEMORY,"texture.mip_allocation");}
+  if(FAILED(hr=d3d12_->write_texture(*texture,RECT{0,0,LONG(mip.width),LONG(mip.height)},
+     expand?static_cast<const void*>(expanded.data()):mip.data,expand?mip.width*4u:row_pitch,index-kept)))return fail(hr,"texture.write");
  }
  if(native_owned_texture_serial_>=((1ull<<63)-1))return fail(E_OUTOFMEMORY,"texture.serial");
  try{

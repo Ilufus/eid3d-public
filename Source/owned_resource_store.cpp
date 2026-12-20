@@ -3,10 +3,12 @@
 
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cctype>
 #include <cstring>
 #include <limits>
+#include <locale.h>
 #include <map>
 #include <mutex>
 #include <new>
@@ -118,11 +120,25 @@ std::int32_t read_i32(const std::uint8_t* bytes) noexcept {
     return static_cast<std::int32_t>(read_u32(bytes));
 }
 
-// The game folds resource names with the CRT tolower of its "Font CharSet"
-// code page (1251 or 1252) for the hash and the compare. Bytes 0xE0-0xFF are
-// lowercase letters in both, which tolower keeps; the other high bytes
-// depend on the code page and stay unsupported.
-bool high_byte_folds_to_itself(unsigned char value) noexcept { return value >= 0xE0u; }
+// The game folds resource names byte by byte with the CRT tolower under its
+// "Font CharSet" locale, for the hash and for the compare. The same CRT call
+// builds the table; ASCII only until the locale is set, and for a name
+// the CRT does not know (the game's setlocale then fails and changes nothing).
+using FoldTable = std::array<unsigned char, 256>;
+FoldTable fold_table(_locale_t locale) noexcept {
+    FoldTable table{};
+    for (int value = 0; value < 256; ++value)
+        table[value] = static_cast<unsigned char>(locale ? _tolower_l(value, locale)
+            : value >= 'A' && value <= 'Z' ? value + 32 : value);
+    return table;
+}
+std::atomic<const FoldTable*> g_fold{nullptr};
+
+unsigned char fold_byte(unsigned char value) noexcept {
+    const FoldTable* table = g_fold.load(std::memory_order_acquire);
+    return table ? (*table)[value]
+        : value >= 'A' && value <= 'Z' ? static_cast<unsigned char>(value + 32) : value;
+}
 
 bool canonical_resource_name(const std::string& input, std::string& canonical,
                              ResourceFailure& failure) {
@@ -136,11 +152,6 @@ bool canonical_resource_name(const std::string& input, std::string& canonical,
     std::size_t segment_start = 0;
     for (std::size_t index = 0; index < input.size(); ++index) {
         const auto value = static_cast<unsigned char>(input[index]);
-        if (value >= 0x80u && !high_byte_folds_to_itself(value)) {
-            fail(failure, ResourceFailureCode::unsupported_encoding,
-                 "high-bit resource lookup requires an unproved legacy locale rule");
-            return false;
-        }
         char output = static_cast<char>(value);
         if (output == '/') output = '\\';
         if (output == ':' || output == '\0') {
@@ -148,8 +159,7 @@ bool canonical_resource_name(const std::string& input, std::string& canonical,
                  "resource name contains an invalid byte");
             return false;
         }
-        if (output >= 'A' && output <= 'Z')
-            output = static_cast<char>(output + ('a' - 'A'));
+        output = static_cast<char>(fold_byte(static_cast<unsigned char>(output)));
         canonical.push_back(output);
         if (output == '\\') {
             const std::string segment = canonical.substr(segment_start,
@@ -172,28 +182,16 @@ bool canonical_resource_name(const std::string& input, std::string& canonical,
     return true;
 }
 
-// Names whose game folding is known: ASCII plus high_byte_folds_to_itself.
-bool ascii_name(const std::string& value) noexcept {
-    return std::all_of(value.begin(), value.end(), [](char byte) {
-        const auto code = static_cast<unsigned char>(byte);
-        return (code < 0x80u || high_byte_folds_to_itself(code)) && byte != '\0';
-    });
-}
-
-std::string fold_ascii(const std::string& input) {
+std::string fold_name(const std::string& input) {
     std::string output = input;
-    for (char& value : output)
-        if (value >= 'A' && value <= 'Z') value = static_cast<char>(value + 32);
+    for (char& value : output) value = static_cast<char>(fold_byte(static_cast<unsigned char>(value)));
     return output;
 }
 
-std::uint32_t legacy_ascii_hash(const std::string& name,
+std::uint32_t resource_name_hash(const std::string& name,
                                 std::uint32_t entry_count) noexcept {
     std::uint32_t sum = 0;
-    for (unsigned char value : name) {
-        if (value >= 'A' && value <= 'Z') value += 'a' - 'A';
-        sum += value;
-    }
+    for (unsigned char value : name) sum += fold_byte(value);
     return entry_count ? sum % entry_count : 0;
 }
 
@@ -342,7 +340,7 @@ struct ArchiveEntry {
     std::uint32_t offset = 0;
     std::string raw_name;
     std::string folded_name;
-    bool ascii = false;
+    bool named = false;  // false: a bad record, never found
 };
 
 bool parse_archive_records(const std::uint8_t* table, std::uint32_t count,
@@ -409,8 +407,8 @@ bool parse_archive_records(const std::uint8_t* table, std::uint32_t count,
             ++unreachable;
             continue;
         }
-        entry.ascii = ascii_name(entry.raw_name);
-        if (entry.ascii) entry.folded_name = fold_ascii(entry.raw_name);
+        entry.named = !entry.raw_name.empty();
+        entry.folded_name = fold_name(entry.raw_name);
     }
     if (unreachable) {
         char detail[160];
@@ -467,11 +465,11 @@ bool find_archive_entry(const std::vector<ArchiveEntry>& entries,
                         std::uint32_t& index) noexcept {
     if (entries.empty()) return false;
     std::int32_t cursor = static_cast<std::int32_t>(
-        legacy_ascii_hash(canonical, static_cast<std::uint32_t>(entries.size())));
+        resource_name_hash(canonical, static_cast<std::uint32_t>(entries.size())));
     std::size_t steps = 0;
     while (cursor >= 0 && steps++ < entries.size()) {
         const ArchiveEntry& entry = entries[static_cast<std::size_t>(cursor)];
-        if (entry.ascii && entry.folded_name == canonical) {
+        if (entry.named && entry.folded_name == canonical) {
             index = static_cast<std::uint32_t>(cursor);
             return true;
         }
@@ -508,6 +506,20 @@ bool selected_bytes_equal(const void* selected, const std::uint8_t* owned,
 }
 
 } // namespace
+
+void set_resource_name_locale(const std::string& name) {
+    if (name.empty()) return;
+    static std::mutex lock;
+    static std::map<std::string, FoldTable> tables;  // readers keep a table for good
+    std::lock_guard<std::mutex> guard(lock);
+    auto found = tables.find(name);
+    if (found == tables.end()) {
+        const _locale_t locale = _create_locale(LC_CTYPE, name.c_str());
+        found = tables.emplace(name, fold_table(locale)).first;
+        if (locale) _free_locale(locale);
+    }
+    g_fold.store(&found->second, std::memory_order_release);
+}
 
 struct ResourceLocation::State {
     std::shared_ptr<FileOwner> file;
@@ -1122,7 +1134,7 @@ std::vector<std::string> ResourceStore::archive_entry_names() const {
     std::vector<std::string> names;
     for (const ArchiveMount& archive : impl_->archives)
         for (const ArchiveEntry& entry : archive.entries)
-            if (entry.ascii) names.push_back(entry.folded_name);
+            if (entry.named) names.push_back(entry.folded_name);
     std::sort(names.begin(), names.end());
     names.erase(std::unique(names.begin(), names.end()), names.end());
     return names;
@@ -1164,14 +1176,14 @@ bool build_memory_resource_archive(
         // linked from the end of the chain that passes through its own slot.
         std::vector<std::int32_t> slot_of(count, -1), next(count, -1), member_at(count, -1);
         for (std::uint32_t i = 0; i < count; ++i) {
-            const std::uint32_t home = legacy_ascii_hash(names[i], count);
+            const std::uint32_t home = resource_name_hash(names[i], count);
             if (member_at[home] < 0) { member_at[home] = static_cast<std::int32_t>(i); slot_of[i] = static_cast<std::int32_t>(home); }
         }
         std::uint32_t free_slot = 0;
         for (std::uint32_t i = 0; i < count; ++i) {
             if (slot_of[i] >= 0) continue;
             while (member_at[free_slot] >= 0) ++free_slot;
-            std::int32_t tail = static_cast<std::int32_t>(legacy_ascii_hash(names[i], count));
+            std::int32_t tail = static_cast<std::int32_t>(resource_name_hash(names[i], count));
             while (next[tail] >= 0) tail = next[tail];
             next[tail] = static_cast<std::int32_t>(free_slot);
             member_at[free_slot] = static_cast<std::int32_t>(i); slot_of[i] = static_cast<std::int32_t>(free_slot);
@@ -1336,7 +1348,7 @@ std::vector<std::string> MemoryResourceArchive::entry_names() const {
     std::vector<std::string> names;
     names.reserve(impl_->entries.size());
     for (const ArchiveEntry& entry : impl_->entries)
-        if (entry.ascii) names.push_back(entry.folded_name);
+        if (entry.named) names.push_back(entry.folded_name);
     return names;
 }
 

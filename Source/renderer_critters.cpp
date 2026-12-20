@@ -1359,7 +1359,7 @@ bool load_model(const ResourceStore& store, const std::string& name, Model& mode
     ResourceFailure failure;
     ResourceBlob mod, bon, anm;
     ModelCpuAsset skeleton;
-    if (!store.resolve(name + ".mod", mod, failure) || !store.resolve(name + ".bon", bon, failure) ||
+    if (!store.resolve(name + ".mod", mod, failure) || !resolve_model_bones(store, name, bon, failure) ||
         !decode_model_skeleton_resources(mod, bon, name, skeleton, failure)) {
         error = name + ": " + failure.message;
         return false;

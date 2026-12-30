@@ -8,6 +8,7 @@
 #include "owned_resource_runtime.h"
 #include "owned_resource_store.h"
 #include "renderer.h"
+#include "parallel_work.h"
 #include "renderer_internal.h"
 #include "retained_static_scene.h"
 #include "small_json.h"
@@ -155,40 +156,6 @@ private:
 inline std::uint8_t unorm8(float v) noexcept {
     const float scaled = std::clamp(v, 0.f, 1.f) * 255.f;
     return std::uint8_t(int(double(scaled) + .5));
-}
-
-// Threads for one profile build (it already runs off the render thread):
-// half the logical cores, at most 8; none extra on 4 cores or fewer.
-unsigned profile_threads() noexcept {
-    const unsigned cores = std::thread::hardware_concurrency();
-    return cores <= 4 ? 1u : std::clamp(cores / 2, 1u, 8u);
-}
-
-// task(0..count-1) over up to `workers` threads, this one included; the
-// extra threads run below normal priority so they never compete with the
-// game and render threads. A thread that cannot start leaves its share here.
-template <class Task> void run_parallel(unsigned count, unsigned workers, const Task& task) {
-    workers = std::max(1u, std::min(workers, count));
-    std::exception_ptr failure;
-    std::mutex failure_lock;
-    const auto share = [&](unsigned first) {
-        try { for (unsigned at = first; at < count; at += workers) task(at); }
-        catch (...) { std::lock_guard<std::mutex> guard(failure_lock); if (!failure) failure = std::current_exception(); }
-    };
-    std::vector<std::thread> threads;
-    unsigned started = 1;
-    for (; started < workers; ++started) {
-        try {
-            threads.emplace_back([&share, started] {
-                SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-                share(started);
-            });
-        } catch (...) { break; }
-    }
-    share(0);
-    for (unsigned rest = started; rest < workers; ++rest) share(rest);
-    for (auto& thread : threads) thread.join();
-    if (failure) std::rethrow_exception(failure);
 }
 
 // An 8-bit palette or grey PNG: its raw indices (WIC, no conversion).
@@ -958,7 +925,7 @@ bool MaterialLibrary::build_profile(const MaterialComposition& composition, std:
     // The metal layers' masks, one thread each (each reads only its layer).
     std::vector<LayerWork*> metal_layers;
     for (auto& w : work) if (w.masked) metal_layers.push_back(&w);
-    run_parallel(unsigned(metal_layers.size()), profile_threads(), [&](unsigned at) {
+    run_parallel(unsigned(metal_layers.size()), parallel_threads(), [&](unsigned at) {
         auto& w = *metal_layers[at];
         w.mask_ok = metal_mask_texels(*w.texture, w.mip, w.alpha, classes_[w.layer.primary], w.off, w.metal, w.leather, w.cloth);
     });
@@ -1010,7 +977,7 @@ bool MaterialLibrary::build_profile(const MaterialComposition& composition, std:
     // n-th row and applies the layers to it in composition order. A row's
     // texels are summed side by side, block row by block row; each texel
     // keeps its own order (rows, then columns of its block).
-    const unsigned threads = std::max(1u, std::min(profile_threads(), side / 16));
+    const unsigned threads = std::max(1u, std::min(parallel_threads(), side / 16));
     std::vector<std::vector<float>> thread_sums(threads, std::vector<float>(std::size_t(side) * 6));
     std::vector<std::vector<std::uint8_t>> thread_centre(threads, std::vector<std::uint8_t>(side)),
                                            thread_bare(threads, std::vector<std::uint8_t>(side));

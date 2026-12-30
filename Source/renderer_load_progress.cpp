@@ -177,6 +177,18 @@ bool Renderer::decode_load_progress_movie() noexcept try {
         auto& decode = load_progress_decode_;
         if (!decode.serial || decode.path != state.path || decode.width != state.width || decode.height != state.height ||
             decode.frames != state.frames || decode.shown != state.shown) {
+            for (auto kept = load_progress_kept_.begin(); core_host_ && kept != load_progress_kept_.end(); ++kept) {
+                if (kept->path.empty() || kept->path != state.path || kept->width != state.width || kept->height != state.height ||
+                    kept->frames != state.frames || kept->shown != state.shown) continue;
+                std::rotate(load_progress_kept_.begin(), kept, kept + 1);
+                state.attempted = true;
+                if (const char* why = create_progress_textures(device_.Get(), state.width, state.height,
+                        load_progress_kept_.front().pixels, state.after, d3d12_)) {
+                    report_progress_failure(state.path, why);
+                    state.after.clear();
+                }
+                return !state.after.empty();
+            }
             decode = {};
             decode.path = state.path; decode.width = state.width; decode.height = state.height;
             decode.frames = state.frames; decode.shown = state.shown;
@@ -281,7 +293,7 @@ bool Renderer::core_take_progress_request(std::string& path, unsigned& width, un
 // Core mode, host: the game process's decoded frames for request `serial`
 // (empty with `failure`: reported, the held picture stays as it is).
 void Renderer::core_progress_frames(std::uint64_t serial, unsigned width, unsigned height,
-    const std::vector<std::vector<std::uint8_t>>& frames, const char* failure) noexcept try {
+    std::vector<std::vector<std::uint8_t>>&& frames, const char* failure) noexcept try {
     std::vector<SurfaceImage> after;
     const char* why = failure;
     if (!why) why = create_progress_textures(device_.Get(), width, height, frames, after, d3d12_);
@@ -292,7 +304,11 @@ void Renderer::core_progress_frames(std::uint64_t serial, unsigned width, unsign
         if (decode.serial != serial) return; // cancelled or replaced
         path = decode.path;
         decode.done = true;
-        if (!why) decode.after = std::move(after);
+        if (!why) {
+            decode.after = std::move(after);
+            std::rotate(load_progress_kept_.begin(), load_progress_kept_.end() - 1, load_progress_kept_.end());
+            load_progress_kept_.front() = {decode.path, decode.width, decode.height, decode.frames, decode.shown, std::move(frames)};
+        }
     }
     if (why) report_progress_failure(path, why);
 } catch (...) {}

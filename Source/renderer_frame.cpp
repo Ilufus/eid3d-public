@@ -214,7 +214,7 @@ Renderer::UpscalerFrame Renderer::begin_upscaler_frame(){
  std::memcpy(fg_previous_clip_.data(),previous,sizeof(float)*16);fg_jitter_[0]=dlss_jitter_[0];fg_jitter_[1]=dlss_jitter_[1];
  if(frame.camera){
   transition_profile_pass("scene_dlss_motion");
-  if(d3d12_){camera_motion_d3d12(frame.clip_to_world,previous);if(frame_generation_mode_==1)fg_upscaler_valid_=copy_frame_generation_depth_d3d12();}
+  if(d3d12_){camera_motion_d3d12(frame.clip_to_world,previous);if(frame_generation_mode_)fg_upscaler_valid_=copy_frame_generation_depth_d3d12();}
   else{
    (void)plan_pass("scene_motion",nullptr,nullptr,plan_read(PlanTarget::world_depth)); // the upscaler steps bind their own targets
    scene_composite_.camera_motion(context_.Get(),depth_srv_.Get(),frame.clip_to_world,previous,dlss_jitter_[0],dlss_jitter_[1]);
@@ -256,7 +256,7 @@ bool Renderer::render_dlss(){
  evaluate.jitter_x=jitter_sign*dlss_jitter_[0];evaluate.jitter_y=jitter_sign*dlss_jitter_[1];
  evaluate.mv_scale_x=evaluate.mv_scale_y=1.f;
  evaluate.render_w=width_;evaluate.render_h=height_;evaluate.out_w=output_width_;evaluate.out_h=output_height_;
- evaluate.mode=dlss_mode_;evaluate.sharpness=0.f;evaluate.reset=frame.reset;evaluate.hdr=false;evaluate.depth_inverted=false;
+ evaluate.mode=dlss_feature_mode_;evaluate.sharpness=0.f;evaluate.reset=frame.reset;evaluate.hdr=false;evaluate.depth_inverted=false;
  transition_profile_pass("scene_dlss");
  (void)plan_pass("scene_dlss",nullptr,nullptr,plan_read(PlanTarget::world_color)|plan_read(PlanTarget::world_depth)); // evaluated by the host into the output-size image
  ID3D11ShaderResourceView* empty[4]{};context_->PSSetShaderResources(0,4,empty);context_->OMSetRenderTargets(0,nullptr,nullptr);

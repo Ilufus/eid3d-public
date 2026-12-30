@@ -170,11 +170,13 @@ HRESULT Renderer::flush_native_static_set(NativeStaticSet& set,const FixedState&
   it=set.objects.erase(it);set.dirty=true;
  }
  // Added draws fold into a rebuild when they pass the threshold or when the
- // bake must be rebuilt anyway (in-place content change).
+ // bake must be rebuilt anyway (in-place content change), and always under the
+ // load picture: a reload that keeps its landscape has no arrivals to force a
+ // rebuild later, and their own flush costs a round of traced shadows a frame.
  if(!set.dirty&&!set.added.empty()){
   const auto& current=native_submission_layouts_[set.layout_slot].static_bake;
   const std::size_t threshold=(std::max)(std::size_t{kNativeStaticAddedFold},set.draws.size()/8);
-  if(set.added_draws>threshold||!(d3d12_?current.work12!=nullptr:current.work_srv!=nullptr)||current.set_revision!=set.revision||
+  if(load_reveal_holding_||set.added_draws>threshold||!(d3d12_?current.work12!=nullptr:current.work_srv!=nullptr)||current.set_revision!=set.revision||
      current.content_revision!=native_static_content_revision_){
    set.dirty=true;
   }

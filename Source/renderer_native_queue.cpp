@@ -17,6 +17,7 @@
 #include "cave_lighting.h"
 #include "terrain_material.h"
 #include "native_shader.h"
+#include "neighbour_reuse.h"
 #include "owned_terrain_decode.h"
 #include "renderer.h"
 #include "owned_world_frame.h"
@@ -276,7 +277,14 @@ void Renderer::adopt_prebuilt_textures(const NeighbourPiece& upload) noexcept{
   if(d3d12_){ // D3D12 backend: the stream created the texture; only its copies are recorded here
    if(!made.d3d12)continue;
    const auto existing=native_owned_textures_.find(made.key);
-   if(existing!=native_owned_textures_.end()&&existing->second.generation==made.generation&&existing->second.d3d12)continue;
+   if(existing!=native_owned_textures_.end()&&existing->second.generation==made.generation&&existing->second.d3d12){
+#ifdef _WIN64
+    const auto& resident=existing->second;
+    if(!resident.budget_skip&&resident.format==made.format&&resident.width==made.width&&resident.height==made.height&&
+       resident.mip_count==made.mip_count)neighbour_reuse_texture(*made.d3d12,resident.d3d12);
+#endif
+    continue;
+   }
    if(native_owned_texture_serial_>=((1ull<<63)-1))continue;
    D3D12TextureRef texture;
    if(FAILED(d3d12_->finish_texture(*made.d3d12,texture)))continue;

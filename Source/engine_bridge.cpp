@@ -8536,25 +8536,24 @@ bool submit_owned_portrait(void* renderer, void* figure, void* material, BYTE fo
         // toward -Y; the face figure is Y-up (its box 1.5 x 2.2 x 1.9 against
         // the head's 0.24 x 0.30 x 0.35) and the identity showed the scalp.
         // R: (x, y, z) -> (x, z, -y) stands the head up, face toward the viewer.
-        const float head_height = face_hi[2] - face_lo[2], face_height = box.maximum[1] - box.minimum[1];
-        if (!(head_height > 0) || !(face_height > 0)) { reason = "fit_extent"; return false; }
-        // Calibrated on the baked face of the same slot (save1159,
-        // portrait_head 0 vs 1, fur_mode 0, D3D11, 300 px portrait crop at
-        // 4K): with retained_visual_neutral_parts_box adding FIG box.center
-        // (unhuma/hd center.z +0.0627, unhufe/hd +0.0916), head_centre is the
-        // true geometric centre of bare hd alone, so kPortraitDrop drops from
-        // 0.22 to 0.005 (0.0627/0.2403*0.825 = 0.2153) and 0.80 keeps both
-        // male and female heads aligned inside the portrait frame without
-        // taller female hair or offset centres pushing them out the top.
-        constexpr float kPortraitScale = .80f, kPortraitDrop = .005f;
-        const float scale = kPortraitScale * face_height / head_height;
+        const float head_height = face_hi[2] - face_lo[2];
+        if (!(head_height > 0)) { reason = "fit_extent"; return false; }
+        // Every baked face figure is drawn by one camera (face_to_clip's scale
+        // is the same for all), and its bare head has the same height in the
+        // figure's units, at the same place; only its hair changes the
+        // figure's box. So the head takes a fixed height and place, never the
+        // box: its height made long or tall hair scale the whole head up
+        // (save1901, portrait_head 0 vs 1: women 1.34x and 1.25x the baked
+        // face, the man 0.92x; box heights 2.22, 2.05 and 1.49 for bare heads
+        // of 1.33, 1.31 and 1.29 units).
+        constexpr float kPortraitHeadHeight = 1.31f, kPortraitHeadCentreY = -.11f;
+        const float scale = kPortraitHeadHeight / head_height;
         // The face (the head part without hair) placed where the baked face sits.
         const std::array<float,3> head_centre{.5f*(face_lo[0]+face_hi[0]), .5f*(face_lo[1]+face_hi[1]), .5f*(face_lo[2]+face_hi[2])};
         std::array<float,16> base_world{{scale,0,0,0, 0,0,scale,0, 0,-scale,0,0, 0,0,0,1}};
         const std::array<float,3> rotated_centre{head_centre[0], head_centre[2], -head_centre[1]};
-        for (unsigned axis = 0; axis < 3; ++axis)
-            base_world[axis*4+3] = .5f*(box.minimum[axis]+box.maximum[axis]) - scale*rotated_centre[axis];
-        base_world[1*4+3] -= kPortraitDrop * face_height;
+        for (unsigned axis = 0; axis < 3; ++axis) base_world[axis*4+3] = -scale*rotated_centre[axis];
+        base_world[1*4+3] += kPortraitHeadCentreY;
         {
             static bool logged = false;
             if (!logged) {
@@ -11513,6 +11512,17 @@ bool visual_appearance_recipe(void* object, void* specific, const VisualAppearan
 struct PublishedRecipe { std::uint64_t serial = 0; std::string recipe; };
 std::map<std::int32_t, PublishedRecipe> g_published_recipes;  // game thread
 
+// The model containers this frame's publications opened, and the figures they
+// read from them, by the container's identity and resource generation. A load
+// publishes every object of the map in one frame (zone13: 7,500 objects), and
+// each one parsed its model's record table and read its figures' bytes again.
+// Emptied at every BeginFrame: nothing here outlives the frame that used it.
+struct OpenedModel {
+    MemoryResourceArchive archive;
+    std::map<std::string, std::shared_ptr<const FigureCpuAsset>> figures;  // by part name
+};
+std::map<std::string, std::shared_ptr<OpenedModel>> g_opened_models;  // game thread
+
 bool visual_publish_appearance(void* object, const VisualAppearanceChanges* changes,
     const char** predicate, OuterFrameAppearanceCallback callback) noexcept {
     if (!g_visual_publication_active) return true;
@@ -11730,7 +11740,7 @@ bool visual_publish_appearance(void* object, const VisualAppearanceChanges* chan
         // One opened model archive per mask for this publication: every part
         // of a character names the same .mod, whose record table (hundreds of
         // figures) was otherwise selected, compared and parsed once per part.
-        std::map<std::string, std::unique_ptr<MemoryResourceArchive>> model_archives;
+        std::map<std::string, std::shared_ptr<OpenedModel>> model_archives;
         for (const std::size_t list_offset : {0xd0u, 0xe0u}) {
             void* figures = nullptr;
             std::uint32_t count = 0;
@@ -11768,47 +11778,53 @@ bool visual_publish_appearance(void* object, const VisualAppearanceChanges* chan
                     report_missing_bone_part(*assembly->skeleton, part.skeleton_node, part.name);
                     continue;
                 }
-                ResourceBlob geometry;
-                auto& archive = model_archives[mask];
-                if (!archive) {
+                auto& opened_model = model_archives[mask];
+                if (!opened_model) {
                     ResourceBlob model;
                     std::uint64_t generation = 0;
                     if (!visual_figure_resource(mask+".mod", model, generation, failure,
                             predicate, measured, &appearance_backings))
                         return visual_failure(predicate, "appearance.selected_geometry");
-                    auto opened = std::make_unique<MemoryResourceArchive>();
-                    bool archive_ready = false;
+                    auto& shared = g_opened_models[std::to_string(generation) + ':' + model.identity.key()];
+                    if (!shared) {
+                        auto opened = std::make_shared<OpenedModel>();
+                        AppearanceTimingScope timing(measured ?
+                            &measured->value->model_archive_ticks : nullptr);
+                        if (!opened->archive.open(model, failure))
+                            return visual_failure(predicate, "appearance.selected_geometry");
+                        shared = std::move(opened);
+                    }
+                    opened_model = shared;
+                }
+                auto& read_figure = opened_model->figures[part.name];
+                part.geometry = read_figure;
+                if (!part.geometry) {
+                    ResourceBlob geometry;
+                    bool geometry_ready = false;
                     {
                         AppearanceTimingScope timing(measured ?
                             &measured->value->model_archive_ticks : nullptr);
-                        archive_ready = opened->open(model, failure);
+                        geometry_ready = opened_model->archive.resolve(part.name, geometry, failure);
                     }
-                    if (!archive_ready) return visual_failure(predicate, "appearance.selected_geometry");
-                    archive = std::move(opened);
+                    if (!geometry_ready) return visual_failure(predicate, "appearance.selected_geometry");
+                    VisualAssetLookupDiagnostic lookup{};
+                    {
+                        AppearanceTimingScope timing(measured ?
+                            &measured->value->asset_lookup_ticks : nullptr);
+                        part.geometry = retained_visual_figure_asset(geometry, failure,
+                            measured ? &lookup : nullptr);
+                    }
+                    if (measured) {
+                        auto& value = *measured->value;
+                        value.figure_cache_hits += lookup.cache_hit;
+                        value.figure_cache_misses += lookup.cache_miss;
+                        value.asset_decode_ticks += lookup.decode_ticks;
+                        if (lookup.decode_attempted)
+                            value.decoded_figure_bytes += geometry.identity.bytes;
+                    }
+                    if (!part.geometry) return visual_failure(predicate, "appearance.geometry_decode");
+                    read_figure = part.geometry;
                 }
-                bool geometry_ready = false;
-                {
-                    AppearanceTimingScope timing(measured ?
-                        &measured->value->model_archive_ticks : nullptr);
-                    geometry_ready = archive->resolve(part.name, geometry, failure);
-                }
-                if (!geometry_ready) return visual_failure(predicate, "appearance.selected_geometry");
-                VisualAssetLookupDiagnostic lookup{};
-                {
-                    AppearanceTimingScope timing(measured ?
-                        &measured->value->asset_lookup_ticks : nullptr);
-                    part.geometry = retained_visual_figure_asset(geometry, failure,
-                        measured ? &lookup : nullptr);
-                }
-                if (measured) {
-                    auto& value = *measured->value;
-                    value.figure_cache_hits += lookup.cache_hit;
-                    value.figure_cache_misses += lookup.cache_miss;
-                    value.asset_decode_ticks += lookup.decode_ticks;
-                    if (lookup.decode_attempted)
-                        value.decoded_figure_bytes += geometry.identity.bytes;
-                }
-                if (!part.geometry) return visual_failure(predicate, "appearance.geometry_decode");
                 part.material_type = part.geometry->material_group;
                 part.texture_type = part.geometry->texture_number;
                 const auto binding = bindings.find(figure);
@@ -11931,12 +11947,12 @@ bool visual_publish_appearance(void* object, const VisualAppearanceChanges* chan
                 const auto named = part_names.find(part.name);
                 const auto archive = named == part_names.end() ? model_archives.end() : model_archives.find(named->second.first);
                 if (archive != model_archives.end() && archive->second)
-                    assembly->hair_head_radius = hair_v4_model_radius(named->second.first, *archive->second);
+                    assembly->hair_head_radius = hair_v4_model_radius(named->second.first, archive->second->archive);
                 break;
             }
             std::size_t records = 0;
             for (const auto& entry : model_archives)
-                if (entry.second) records = std::max(records, entry.second->entry_count());
+                if (entry.second) records = std::max(records, entry.second->archive.entry_count());
             assembly->all_model_parts = report_all_model_parts(id, *assembly,
                 resident_count+deferred_count, records);
         }
@@ -12138,6 +12154,7 @@ void publish_visual_appearance_changes(void* object, VisualAppearanceChanges& ch
 // and the scene still has that incarnation.
 void publish_pending_unit_appearances_without_seam() noexcept {
     const std::uint64_t ended = g_publication_game_frame++;
+    g_opened_models.clear();
     if (g_pending_unit_appearances.empty() || g_publication_seam_frame == ended) return;
     auto pending = std::move(g_pending_unit_appearances);
     g_pending_unit_appearances.clear();
@@ -26489,8 +26506,8 @@ void __fastcall hook_global_map_hit_test(void* self, void*) {
     const auto original = reinterpret_cast<GenerateHitTestFn>(g_global_map_hit_test_image + global_map_hit_test_contract().entry);
     // The supported map activation invokes OnIdle, and therefore this first
     // mask, before returning to hook_map_preview_activate. Its native section
-    // list is complete here. Bind now so this non-presented one-shot frame
-    // uploads the owned scene with its real placed state before colour reveal.
+    // list is complete here. Bind now so the preview is ready for the colour
+    // reveal; the mask itself draws the native sections (hook_map_preview_draw).
     if(g_map_preview_enabled && g_map_preview_hooks_ready) {
         g_map_preview_active=true;
         publish_map_preview(self);

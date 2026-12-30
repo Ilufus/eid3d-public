@@ -130,6 +130,10 @@ struct FurProfile {
     // the mesh), the a69 walk's until those are built (hair_pending).
     std::vector<float> hair_border;
     std::vector<FurHairPending> hair_pending;
+    // Each node's rest pose (the skeleton's neutral sample): the upper three
+    // rows of its matrix. Coats grow, comb and tuft in it (furNodeFrame).
+    // Empty for a profile with hair only.
+    std::vector<std::array<float, 12>> rest;
 };
 
 struct FurModelCoat {

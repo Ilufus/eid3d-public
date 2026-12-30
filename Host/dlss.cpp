@@ -129,11 +129,11 @@ void Dlss::query_capabilities(x64remote::Capabilities& caps) noexcept {
 }
 
 bool Dlss::optimal_owned(unsigned out_w, unsigned out_h, int mode, unsigned& render_w, unsigned& render_h,
-                         bool ray_reconstruction) noexcept {
+                         bool ray_reconstruction, x64remote::DlssRenderBounds* bounds) noexcept {
     render_w = render_h = 0;
     if (!available_ || !out_w || !out_h) return false;
     if (ray_reconstruction && !rr_available_) return false;
-    if (mode == 4) { render_w = out_w; render_h = out_h; return true; } // DLAA renders at output size
+    if (mode == 4) { render_w = out_w; render_h = out_h; if (bounds) *bounds = {out_w, out_h, out_w, out_h}; return true; } // DLAA renders at output size
     unsigned max_w = 0, max_h = 0, min_w = 0, min_h = 0;
     float sharpness = 0;  // Ray Reconstruction: always ignored (guide 5.5)
     const NVSDK_NGX_Result result = ray_reconstruction ?
@@ -149,6 +149,7 @@ bool Dlss::optimal_owned(unsigned out_w, unsigned out_h, int mode, unsigned& ren
         log_(text);
         return false;
     }
+    if (bounds) *bounds = {min_w, min_h, max_w, max_h};
     return true;
 }
 
@@ -890,10 +891,11 @@ void Dlss::initialize(ID3D11Device* device, const std::wstring& folder, x64remot
     }
 }
 
-bool Dlss::optimal(unsigned out_w, unsigned out_h, int mode, unsigned& render_w, unsigned& render_h, bool ray_reconstruction) noexcept {
+bool Dlss::optimal(unsigned out_w, unsigned out_h, int mode, unsigned& render_w, unsigned& render_h, bool ray_reconstruction,
+                   x64remote::DlssRenderBounds* bounds) noexcept {
     if (initializing()) { render_w = render_h = 0; return false; }
     bool result = false;
-    auto job = [&] { result = optimal_owned(out_w, out_h, mode, render_w, render_h, ray_reconstruction); };
+    auto job = [&] { result = optimal_owned(out_w, out_h, mode, render_w, render_h, ray_reconstruction, bounds); };
     run(job);
     return result;
 }

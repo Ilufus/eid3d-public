@@ -2,6 +2,7 @@
 #include <d3d.h>
 
 #include "owned_asset_loader.h"
+#include "texture_mips.h"
 #include "owned_terrain_decode.h"
 #include "retained_static_submission.h"
 #include "../ThirdParty/meshoptimizer/src/meshoptimizer.h"
@@ -407,11 +408,33 @@ void preview_texture_thumbnail(const TextureCpuAsset &source, std::size_t first,
   TextureAlphaPixels alpha;
   std::uint32_t width = 0, height = 0;
   std::vector<std::uint8_t> rgb;
-  if (!texture_alpha_pixels(source, first, alpha) ||
-      alpha.format != TextureAlphaFormat::packed ||
-      !texture_rgb_pixels(source, first, width, height, rgb))
+  // Some terrain atlases are DXT with no small authored mip: those are read
+  // one 4x4 block at a time instead of decoding the whole level.
+  const unsigned dxt = source.format == MmpFormat::dxt1   ? 1u
+                       : source.format == MmpFormat::dxt3 ? 3u
+                       : source.format == MmpFormat::dxt5 ? 5u
+                                                          : 0u;
+  const auto &mip = source.mips.at(first);
+  const std::size_t block_bytes = dxt == 1 ? 8u : 16u;
+  const std::size_t block_pitch =
+      (std::size_t(mip.width) + 3) / 4 * block_bytes;
+  bool readable = texture_alpha_pixels(source, first, alpha);
+  if (readable && dxt) {
+    width = mip.width;
+    height = mip.height;
+    readable = source.source && width && height &&
+               mip.byte_offset <= source.source->size() &&
+               mip.bytes <= source.source->size() - mip.byte_offset &&
+               block_pitch <= mip.bytes / ((std::size_t(height) + 3) / 4);
+  } else if (readable) {
+    readable = alpha.format == TextureAlphaFormat::packed &&
+               texture_rgb_pixels(source, first, width, height, rgb);
+  }
+  if (!readable)
     throw std::runtime_error("Cannot reduce preview texture: " +
                              source.identity.canonical_name);
+  std::uint32_t decoded[16]{};
+  const std::uint8_t *decoded_block = nullptr;
   unsigned shift = 0;
   if (alpha.alpha_mask)
     while (!(alpha.alpha_mask & (1u << shift)))
@@ -427,6 +450,18 @@ void preview_texture_thumbnail(const TextureCpuAsset &source, std::size_t first,
   auto pixels = preview_texture_area(
       width, height, target_width, target_height,
       [&](std::uint32_t x, std::uint32_t y) {
+        if (dxt) {
+          const auto *block =
+              alpha.data + (y / 4) * block_pitch + (x / 4) * block_bytes;
+          if (block != decoded_block) {
+            decode_dxt_level(block, 4, 4, dxt, decoded);
+            decoded_block = block;
+          }
+          const auto p = decoded[(y % 4) * 4 + x % 4]; // BGRA8
+          return std::array<std::uint8_t, 4>{
+              std::uint8_t(p), std::uint8_t(p >> 8), std::uint8_t(p >> 16),
+              std::uint8_t(p >> 24)};
+        }
         const auto *color = rgb.data() + (std::size_t(y) * width + x) * 3;
         std::uint32_t raw = 0;
         std::memcpy(&raw,

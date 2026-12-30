@@ -1219,8 +1219,10 @@ template<class Map> void compact_map(Map& map) {
 // Every other world-scoped resource and store of the previous world goes
 // here, at the first engine frame of the new world epoch (begin_engine_frame,
 // after the previous frame's flush: no draw pending), and regrows through its
-// own ensure step at the new world's demand: neighbour pieces and their
-// dedicated pages, world buffers and tables, terrain pages, the impostor
+// own ensure step at the new world's demand: neighbour draws and their
+// dedicated pages (the x64 D3D12 host may keep the last complete set's pieces
+// and finished GPU allocations for the same landscape, neighbour_reuse.h),
+// world buffers and tables, terrain pages, the impostor
 // atlas. Kept as before: shader programs and specialisation sets, pipeline
 // states, resolution/setting-sized targets (swap chain, post, shadow maps,
 // AO, fog volume, sky), UI caches and live client-surface textures (the game
@@ -1237,10 +1239,21 @@ template<class Map> void compact_map(Map& map) {
 // and nothing would be uploaded again. Unless that reload's load start
 // already restarted it for this new world (held: neighbour_maps_restart,
 // core mode), which this releases instead.
+//
+// A reload of the same map keeps its landscape as it is
+// (renderer_landscape_keep.cpp) and releases only what the save and the
+// previous play own.
 void Renderer::release_world_state() noexcept try{
  log_map_pools("at the map change (the map's peak)");
  discard_world_map_markers();
  clear_world_map_preview_gpu();
+ const char* rebuilt=landscape_keep_refusal();
+ if(!rebuilt&&!release_active_world_records())rebuilt="the records left are not the landscape's";
+ const bool kept=!rebuilt;
+ if(!kept){
+  char detail[160];std::snprintf(detail,sizeof(detail),"rebuilt: %s",rebuilt);bridge_report_event("landscape_keep",detail);
+ }
+ if(!kept){
  // Neighbour draws first: they index the instance records cleared below.
  neighbour_client_world_changed(neighbours_.epoch);
  release_neighbour_maps();
@@ -1356,6 +1369,7 @@ void Renderer::release_world_state() noexcept try{
  // native_impostor_pixels_ back on). A dump still pending names this
  // world's slices (impostor_atlas_dump_forget).
  impostors_.failed=false;impostor_atlas_dump_forget();
+ } // not kept
  // Shadows: static layers and point atlases belong to the world; the maps
  // themselves are sized by settings and stay.
  native_shadow_static_valid_.fill(false);native_shadow_frame_={};native_shadow_dirty_mask_=native_shadow_cleared_mask_=0;
@@ -1369,11 +1383,15 @@ void Renderer::release_world_state() noexcept try{
  native_point_light_grid_buffer_.Reset();native_point_light_grid_srv_.Reset();native_point_light_grid_capacity_=0;
  native_point_light_grid_={};release_storage(native_point_lights_);release_storage(native_point_light_inputs_);
  release_storage(native_point_light_grid_inputs_);native_point_lights_dirty_=true;
+ // Particle lamps and the samples drawn for them: a loaded game opens paused,
+ // where they do not fade (a lamp of the menu stayed lit in zone13).
+ particle_light_samples_.clear();particle_light_clusters_.clear();particle_lights_published_.clear();
+ particle_light_seconds_=-1;particle_light_update_frame_=UINT64_MAX;
  // Subsystems keyed by map: shared grids (and everything keyed by them),
  // ground cover pools, critter director state.
- release_ambient_world();
+ if(kept)reset_landscape_save_state();else release_ambient_world();
  release_weather_world();
- release_ground_cover_world();
+ if(kept)reset_ground_cover_save_state();else release_ground_cover_world();
  release_critters_world();
  // Outside the renderer: bridge world caches, expired identity-index entries
  // and the retained scene's frame scratch.

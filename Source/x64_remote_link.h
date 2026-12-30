@@ -87,7 +87,10 @@ bool dlss_caps(DlssCaps& out) noexcept;
 // Optimal render size for an output size and mode (0 performance, 1
 // balanced, 2 quality, 3 ultra performance, 4 DLAA = output size).
 // ray_reconstruction: the size DLSS Ray Reconstruction asks for instead.
-bool dlss_render_size(UINT out_w, UINT out_h, int mode, UINT& render_w, UINT& render_h, bool ray_reconstruction = false) noexcept;
+// bounds: the smallest and largest render size the mode takes.
+struct DlssRenderBounds { UINT min_w = 0, min_h = 0, max_w = 0, max_h = 0; };
+bool dlss_render_size(UINT out_w, UINT out_h, int mode, UINT& render_w, UINT& render_h, bool ray_reconstruction = false,
+                      DlssRenderBounds* bounds = nullptr) noexcept;
 struct DlssEvaluate {
     ID3D11Resource* color;    // render-res colour input (SRV-capable texture)
     ID3D11Resource* depth;    // render-res depth (D32/R32 typeless depth texture)

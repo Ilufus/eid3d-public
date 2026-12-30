@@ -41,10 +41,11 @@ constexpr PlayerGraphicsSetting kSettings[] = {
     // Display & Anti-aliasing
     {"display_mode", kCategories[0], "Display mode",
      "Borderless fullscreen fills the monitor. Windowed opens a movable window of the size below. "
-     "Use Apply display beside Window size to apply the change immediately.",
+     "Use Apply display beside Resolution to apply the change immediately.",
      "Borderless fullscreen\0" "Windowed\0", false, {0, 0, 0, 0, 0}},
-    {"window_width", kCategories[0], "Window size",
-     "Size of the game window in windowed mode; the interface is laid out for it. "
+    {"window_width", kCategories[0], "Resolution",
+     "Windowed: the size of the game window. Borderless fullscreen: the resolution of the 3D world; "
+     "the interface, text and cursor stay at the monitor's own. With Upscaling on it replaces the Upscaling quality. "
      "Use Apply display to change it without restarting.", nullptr, false, {0, 0, 0, 0, 0}},
     {"upscaler", kCategories[0], "Upscaling",
      "Renders the world at a lower resolution and rebuilds a sharp, smooth image at the screen size. "
@@ -795,7 +796,20 @@ DisplaySettings read_display_settings(const wchar_t* ini_path) noexcept {
     result.mode = read(L"display_mode") == 1 ? DisplayMode::windowed : DisplayMode::borderless;
     result.window_width = (std::max)(0, read(L"window_width"));
     result.window_height = (std::max)(0, read(L"window_height"));
+    // Borderless uses the size since settings_version 17 (migrate_settings).
+    if (result.mode == DisplayMode::borderless &&
+        GetPrivateProfileIntW(L"setup", L"settings_version", 0, ini_path) < 17)
+        result.window_width = result.window_height = 0;
     return result;
+}
+
+ClientSize borderless_render_size(const DisplaySettings& settings, int output_width, int output_height) noexcept {
+    if (settings.mode != DisplayMode::borderless || settings.window_width <= 0 || settings.window_height <= 0 ||
+        output_width <= 0 || output_height <= 0) return {};
+    // At least a third of the output per side, the upscalers' own limit.
+    const double scale = std::clamp((std::min)(double(settings.window_width) / output_width,
+                                               double(settings.window_height) / output_height), 1.0 / 3, 1.0);
+    return {(std::max)(1, int(output_width * scale + .5)), (std::max)(1, int(output_height * scale + .5))};
 }
 
 ClientSize windowed_client_size(const DisplaySettings& settings, int monitor_width, int monitor_height,

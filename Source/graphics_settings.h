@@ -110,13 +110,16 @@ constexpr unsigned render_scale_extent(unsigned output, int percent) noexcept {
 enum class DisplayMode : int { borderless = 0, windowed = 1 };
 struct DisplaySettings {
     DisplayMode mode = DisplayMode::borderless;
-    int window_width = 0;   // client size; 0 = the monitor's size
+    int window_width = 0;   // windowed: client size; borderless: the world's render size; 0 = the monitor's size
     int window_height = 0;
 };
 DisplaySettings read_display_settings(const wchar_t* ini_path) noexcept;
 // Windowed client size: the requested size (0 = monitor size), shrunk to the
 // largest client that fits the monitor work area once the frame is added.
 struct ClientSize { int width = 0, height = 0; };
+// Borderless with a size set: the world's render size, the chosen size fitted
+// into the output with the output's own aspect. 0 x 0: none set (or windowed).
+ClientSize borderless_render_size(const DisplaySettings& settings, int output_width, int output_height) noexcept;
 ClientSize windowed_client_size(const DisplaySettings& settings, int monitor_width, int monitor_height,
                                 int max_client_width, int max_client_height) noexcept;
 

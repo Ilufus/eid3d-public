@@ -114,6 +114,9 @@ struct D3D12NativeState {
     // while targets 0-2 keep the state's blend: posed character units draw
     // with alpha blend enabled and still write exact per-vertex motion.
     static constexpr UINT kCustomMotionTargetsOpaque = 64;
+    // Target 3 keeps target 0's blend beside kCustomBlendMotionTargets (the
+    // fur's ambient share).
+    static constexpr UINT kCustomTarget3AsColor = 128;
     struct CustomBlend {
         UINT custom = 0, source = D3D11_BLEND_ONE, destination = D3D11_BLEND_ZERO, op = D3D11_BLEND_OP_ADD;
         UINT source_alpha = D3D11_BLEND_ONE, destination_alpha = D3D11_BLEND_ZERO, op_alpha = D3D11_BLEND_OP_ADD;

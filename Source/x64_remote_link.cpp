@@ -585,7 +585,7 @@ bool dlss_caps(DlssCaps& out) noexcept {
     strncpy_s(out.reason, "needs the 64-bit render host", _TRUNCATE);
     return false;
 }
-bool dlss_render_size(UINT, UINT, int, UINT&, UINT&, bool) noexcept { return false; }
+bool dlss_render_size(UINT, UINT, int, UINT&, UINT&, bool, DlssRenderBounds*) noexcept { return false; }
 HRESULT dlss_evaluate(ID3D11DeviceContext*, const DlssEvaluate&) noexcept { return E_NOTIMPL; }
 HRESULT dlss_evaluate_d3d12(ID3D12GraphicsCommandList*, ID3D12Resource* const*, const DlssEvaluate&) noexcept { return E_NOTIMPL; }
 bool dlss_ray_reconstruction_caps(char* reason, std::size_t reason_bytes) noexcept {

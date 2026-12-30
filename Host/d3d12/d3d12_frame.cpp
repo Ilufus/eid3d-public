@@ -190,7 +190,28 @@ struct D3D12PreparedUpload {
     UINT width = 0, height = 0, mips = 0;
     DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
     std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> levels;  // a texture's levels in upload
+    // A neighbour piece kept for the next world (neighbour_reuse.h): the first
+    // finish stores what it made here and every later one returns it.
+    bool reusable = false;
+    D3D12BufferRef finished_buffer;
+    D3D12TextureRef finished_texture;
 };
+
+void neighbour_reuse_upload(const D3D12PreparedUploadRef& item) noexcept {
+    if (item) item->reusable = true;
+}
+// The key's texture is resident already: it is the finished one, and the
+// copy this upload prepared goes (never recorded, so nothing waits for it).
+void neighbour_reuse_texture(D3D12PreparedUpload& item, const D3D12TextureRef& resident) noexcept {
+    if (!item.reusable) return;
+    item.finished_texture = resident;
+    item.upload.Reset(); item.resource.Reset(); item.heap.Reset();
+}
+bool neighbour_upload_finished(const D3D12PreparedUploadRef& item, std::uint64_t& bytes) noexcept {
+    if (!item || !(item->finished_buffer || item->finished_texture)) return false;
+    bytes += item->bytes;
+    return true;
+}
 
 } // namespace owned
 
@@ -1375,6 +1396,7 @@ public:
     HRESULT finish_buffer(owned::D3D12PreparedUpload& upload, UINT stride, UINT flags, owned::D3D12BufferRef& out) override {
         out.reset();
         if (!failure_.empty()) return E_FAIL;
+        if (upload.finished_buffer) { out = upload.finished_buffer; return S_OK; }
         // The prepared resource has no unordered access.
         if (upload.texture || !upload.resource || !upload.upload || (flags & owned::kD3D12BufferUnordered)) return E_INVALIDARG;
         if ((flags & owned::kD3D12BufferTyped) && stride != 4 && stride != 16) return E_INVALIDARG;
@@ -1387,6 +1409,7 @@ public:
         if (g_hazards) { g_hazards->command("prepared buffer upload"); g_hazards->access(buffer->resource.Get(), D3D12_RESOURCE_STATE_COPY_DEST, true, "copy destination"); }
         list->CopyBufferRegion(buffer->resource.Get(), 0, upload.upload.Get(), 0, upload.bytes);
         core_.release_later(std::move(upload.upload));  // read by this frame's copy
+        if (upload.reusable) upload.finished_buffer = buffer;
         out = std::move(buffer);
         return S_OK;
     }
@@ -1394,6 +1417,7 @@ public:
     HRESULT finish_texture(owned::D3D12PreparedUpload& upload, owned::D3D12TextureRef& out) override {
         out.reset();
         if (!failure_.empty()) return E_FAIL;
+        if (upload.finished_texture) { out = upload.finished_texture; return S_OK; }
         if (!upload.texture || !upload.resource || !upload.upload || upload.levels.size() != upload.mips) return E_INVALIDARG;
         ID3D12GraphicsCommandList* list = open_list();
         if (!list) return E_FAIL;
@@ -1427,6 +1451,7 @@ public:
         // Shader-readable at once, as write_texture leaves it.
         transition(list, *texture, kShaderRead);
         core_.release_later(std::move(upload.upload));  // read by this frame's copies
+        if (upload.reusable) upload.finished_texture = texture;
         out = std::move(texture);
         return S_OK;
     }
@@ -5053,12 +5078,18 @@ private:
                                                                 : D3D12_COLOR_WRITE_ENABLE_RED);
             }
         }
+        if (state.custom_blend.custom & owned::D3D12NativeState::kCustomTarget3AsColor) {
+            desc.BlendState.IndependentBlendEnable = TRUE;
+            desc.BlendState.RenderTarget[3] = desc.BlendState.RenderTarget[0];
+        }
         if (state.custom_blend.custom & (owned::D3D12NativeState::kCustomGuideTargetsOpaque |
                                          owned::D3D12NativeState::kCustomMotionTargetsOpaque)) {
             desc.BlendState.IndependentBlendEnable = TRUE;
             const bool motion_opaque = (state.custom_blend.custom & owned::D3D12NativeState::kCustomMotionTargetsOpaque) != 0;
             const bool guide_opaque = (state.custom_blend.custom & owned::D3D12NativeState::kCustomGuideTargetsOpaque) != 0;
             for (UINT index = 1; index < 8; ++index) {
+                // The fur's motion targets keep their own blend beside the guides.
+                if (index < 3 && (state.custom_blend.custom & owned::D3D12NativeState::kCustomBlendMotionTargets)) continue;
                 auto& target = desc.BlendState.RenderTarget[index];
                 target = desc.BlendState.RenderTarget[0];
                 if ((motion_opaque && (index == 3 || index == 4)) || (guide_opaque && index >= 5)) {

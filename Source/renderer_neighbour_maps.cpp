@@ -8,6 +8,7 @@
 #include "owned_terrain_front_end.h"
 #include "retained_static_submission.h"
 #include "debug_overlay_config.h"
+#include "neighbour_reuse.h"
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -135,7 +136,11 @@ void Renderer::release_neighbour_maps() noexcept {
     neighbour_receiver_cells_.clear();neighbour_receivers_publish({});
     dedicated_geometry_stale_=true; // their prebuilt pages go once unreferenced
     neighbour_border_fog_publish({});
+#ifdef _WIN64
+    for(const auto& n:gc_neighbours_)neighbour_keep_face_atlas(n.face_atlas);
+#endif
     gc_neighbours_.clear(); // their ground cover goes with them
+    tile_blend_seams_waiting_=false;
     liquid_surf_neighbours_.clear();++liquid_surf_serial_; // and their surf
     // Their impostors: the atlas keeps its size and is baked over again from
     // slice 0 (the 'stale slice reader' this once kept the count for was the
@@ -183,9 +188,12 @@ HRESULT Renderer::render_neighbour_maps(const FixedState& frame,
         }
         if(!ordered) {
             // One neighbour per frame in play; while the loading screen is
-            // held, every ready one. Their geometry arrives in prebuilt pages
-            // (no render-thread upload burst), so adoption is cheap.
-            for(unsigned taken=0;taken==0||load_reveal_holding_;++taken) {
+            // held, every ready one (D3D11) or two (D3D12). A reused set is
+            // ready at once: taken in one frame, its uploads and ray tracing
+            // builds peak while the previous map's resources still wait for
+            // the GPU to pass their last frame.
+            const unsigned most=!load_reveal_holding_?1u:d3d12_?2u:UINT_MAX;
+            for(unsigned taken=0;taken<most;++taken) {
             auto upload=neighbour_client_take(epoch);
             if(!upload)break;
             {
@@ -270,6 +278,14 @@ HRESULT Renderer::render_neighbour_maps(const FixedState& frame,
                 // (neighbour_maps.cpp), in layout order, before handing it over.
                 // Pages the stream built: registering a draw finds its mesh
                 // there instead of decoding and uploading on this thread.
+#ifdef _WIN64
+                if(d3d12_) { // what these finish stays with the piece (neighbour_reuse.h)
+                    for(const auto& page:upload->pages)neighbour_reuse_upload(page.d3d12);
+                    for(const auto& texture:upload->prebuilt_textures)neighbour_reuse_upload(texture.d3d12);
+                    for(const auto& crown:upload->impostors)for(const auto& part:crown.parts){
+                        neighbour_reuse_upload(part.vertices12);neighbour_reuse_upload(part.indices12);}
+                }
+#endif
                 adopt_prebuilt_pages(*upload);
                 adopt_prebuilt_textures(*upload);
                 // Crown impostors of its cut-out figures, before they register.
@@ -443,6 +459,10 @@ HRESULT Renderer::render_neighbour_maps(const FixedState& frame,
                 // Ground cover inputs while the decoded map is still alive.
                 if(accepted&&!d3d12_)add_ground_cover_neighbour(*upload,map_placement,first_part+1);
                 else if(accepted)add_neighbour_blend_maps_d3d12(*upload,map_placement,first_part+1); // with its cover map
+#ifdef _WIN64
+                if(accepted && d3d12_ && !gc_neighbours_.empty() && gc_neighbours_.back().face_grid==upload->face_grid)
+                    gc_neighbours_.back().face_atlas=neighbour_cached_face_atlas(upload->face_grid.get());
+#endif
                 if(accepted)add_liquid_surf_neighbour(*upload,map_placement);
                 neighbours_.geometry_bytes+=native_mesh_resident_bytes_-old_mesh;
                 neighbours_.texture_bytes+=native_owned_texture_bytes(false)+native_owned_texture_bytes(true)-old_texture;
@@ -467,6 +487,19 @@ HRESULT Renderer::render_neighbour_maps(const FixedState& frame,
                     upload->decoration_summary.c_str());
                 bridge_neighbour_diagnostic(text);
                 unused_prebuilt.release();
+#ifdef _WIN64
+                if(accepted && d3d12_ && !impostors_.failed && !impostors_.rebake) {
+                    // A crown whose slice another map baked never took its
+                    // buffers: their copies are recorded now, so a kept piece
+                    // holds no upload memory and can bake it in a later world.
+                    D3D12BufferRef made;
+                    for(const auto& crown:upload->impostors)for(const auto& part:crown.parts) {
+                        if(part.vertices12)(void)d3d12_->finish_buffer(*part.vertices12,8*sizeof(float),0,made);
+                        if(part.indices12)(void)d3d12_->finish_buffer(*part.indices12,sizeof(std::uint32_t),0,made);
+                    }
+                    neighbour_remember_piece(upload);
+                }
+#endif
                 upload.reset();neighbour_client_uploaded(epoch);
             }
             }
@@ -474,7 +507,7 @@ HRESULT Renderer::render_neighbour_maps(const FixedState& frame,
             if(error!=neighbours_.error) {neighbours_.error=std::move(error);if(!neighbours_.error.empty())bridge_neighbour_diagnostic(neighbours_.error.c_str());}
             // Each neighbour's tile families (beach sand, terrain material blend)
             // as soon as they load, with or without its cover pass.
-            for(auto& n:gc_neighbours_)apply_neighbour_tile_families(n);
+            apply_neighbour_tile_families();
             // Contact needs painted neighbour colours even before its cover pass,
             // and also when cover is disabled. Reuse the existing paint pipeline.
             if(!d3d12_&&!gc_neighbours_.empty()&&configured_floating_point(debug_overlay_.config(),"contact_blend",.7f)>0&&

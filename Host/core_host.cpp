@@ -493,7 +493,7 @@ void CaptureRequest::run(Renderer& renderer) {
 }
 
 void ProgressFrames::run(Renderer& renderer) {
-    renderer.core_progress_frames(serial, width, height, frames, failure);
+    renderer.core_progress_frames(serial, width, height, std::move(frames), failure);
 }
 
 void WidescreenState::run(Renderer&) {

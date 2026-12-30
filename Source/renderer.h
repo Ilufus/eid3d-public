@@ -2936,6 +2936,12 @@ private:
     // GPU resource and CPU store goes, then the device and heap are trimmed.
     // The new world rebuilds on demand at its own size.
     void release_world_state() noexcept;
+    // A reload of the map that is already loaded: its landscape stays
+    // (renderer_landscape_keep.cpp). Null: it can stay; else why it cannot.
+    const char* landscape_keep_refusal() noexcept;
+    // False: the landscape cannot stay after all; the full release still can run.
+    bool release_active_world_records() noexcept;
+    void reset_landscape_save_state() noexcept;
     std::uint64_t world_state_epoch_ = 0;
     std::uint64_t scene_world_epoch_ = 0;
     UINT scene_frame_latency_ = 0;          // game thread: latency applied while in scene mode (0: none)
@@ -3051,6 +3057,10 @@ private:
     // DLSS (player options upscaler and upscaler_quality, dlss_frame.h; x64
     // host only). dlss_mode_: the NGX mode the world targets were built for, -1 off.
     int dlss_mode_ = -1;
+    // The NGX mode evaluated: dlss_mode_, or with a borderless Resolution the
+    // mode whose own size is nearest to it (set_world_size).
+    int dlss_feature_mode_ = -1;
+    ClientSize explicit_world_size_{};  // the borderless Resolution fitted to the output, 0 x 0: none
     bool dlss_initializing_ = false; // D3D12: recheck caps between frames until NGX finishes
     // AMD FSR 2 (the same options, fsr2_upscaler.h): the FSR mode the world
     // targets were built for (0 Quality .. 4 Native AA), -1 off. FSR and DLSS
@@ -3095,6 +3105,8 @@ private:
     int configured_dlss_mode() noexcept;
     int configured_fsr_mode() noexcept;
     void set_world_size() noexcept;
+    void choose_world_size() noexcept;
+    ClientSize applied_world_size() const noexcept;
     void advance_dlss_jitter() noexcept;
     // One upscaler frame: camera motion and the reset decision (shared), then
     // DLSS (x64 host) or FSR 2 (this device) into the output-size image, then
@@ -3659,6 +3671,7 @@ private:
     void release_ground_cover() noexcept;
     // World-change parts of release_world_state (shaders and states stay).
     void release_ground_cover_world() noexcept;
+    void reset_ground_cover_save_state() noexcept; // a same-map reload: what the save or play wrote into the cover
     void release_critters_world() noexcept;
     void release_ambient_world() noexcept;
     void release_weather_world() noexcept; // sky drift, front and coverage, the shared wind's ramps (renderer_sky.cpp)
@@ -4503,7 +4516,9 @@ private:
     void add_ground_cover_neighbour(const NeighbourPiece& upload,const std::array<float,16>& active_to_world,UINT contact_map) noexcept;
     // Once a neighbour's tile families load: its beach-sand cover types and
     // its terrain material blend rows.
-    void apply_neighbour_tile_families(GcNeighbour& neighbour) noexcept;
+    bool apply_neighbour_tile_families(GcNeighbour& neighbour) noexcept; // true: it joined the shared map edges
+    void apply_neighbour_tile_families() noexcept;
+    bool tile_blend_seams_waiting_=false; // a neighbour joined since the last seam update
     HRESULT prepare_ground_cover_neighbour(GcNeighbour& neighbour) noexcept;
     bool terrain_full_sun_=false; // terrain lighting compares the full sun (set with the terrain frame)
     std::future<std::vector<ComPtr<ID3DBlob>>> gc_compile_;   // worker shader compile
@@ -6387,12 +6402,22 @@ private:
     std::mutex load_progress_decode_lock_;   // guards the two members below
     LoadProgressDecode load_progress_decode_;
     std::uint64_t load_progress_decode_serials_ = 0;
+    // Host, core mode: the pixels of the last two decodes (the one or two
+    // frames after the shown one, 15 MB each at 2560x1440). A load that shows
+    // the same movie takes them instead of asking the game thread, which
+    // decodes the whole movie for them (0.2-0.3 s). Under the lock above.
+    struct LoadProgressKept {
+        std::string path;                    // empty: nothing kept
+        unsigned width = 0, height = 0, frames = 0, shown = 0;
+        std::vector<std::vector<std::uint8_t>> pixels;
+    };
+    std::array<LoadProgressKept, 2> load_progress_kept_; // newest first
     void service_load_progress_decode() noexcept; // game thread, queue_present
     // Core mode: the host's progress-movie decode request and its answer.
     bool core_take_progress_request(std::string& path, unsigned& width, unsigned& height, unsigned& frames,
                                     unsigned& shown, std::uint64_t& serial) noexcept;
     void core_progress_frames(std::uint64_t serial, unsigned width, unsigned height,
-                              const std::vector<std::vector<std::uint8_t>>& frames, const char* failure) noexcept;
+                              std::vector<std::vector<std::uint8_t>>&& frames, const char* failure) noexcept;
     bool core_host_ = false;                 // host, core mode: this Renderer is the core-mode host's
     // Host, core mode: the game window was in front at the game's present
     // (scene_core::Present). The host's own window is a child of another

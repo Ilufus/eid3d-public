@@ -71,9 +71,9 @@ float overlay_scale_for_window(HWND window) {
     return std::clamp(dpi_scale, 1.0f, 3.0f);
 }
 
-// Window sizes offered in windowed mode: the monitor's 32-bit display modes,
+// Sizes offered for the window and the borderless world: the monitor's 32-bit display modes,
 // largest first, without duplicates (refresh rates).
-std::vector<std::pair<int, int>> monitor_window_sizes(HWND window) {
+std::vector<std::pair<int, int>> monitor_window_sizes(HWND window, std::pair<int, int>* monitor = nullptr) {
     std::vector<std::pair<int, int>> sizes;
     MONITORINFOEXW info{};
     info.cbSize = sizeof(info);
@@ -85,6 +85,13 @@ std::vector<std::pair<int, int>> monitor_window_sizes(HWND window) {
         sizes = {{1280, 720}, {1280, 800}, {1920, 1080}, {1920, 1200},
                  {2560, 1440}, {2560, 1600}, {3440, 1440},
                  {3840, 1080}, {3840, 2160}, {5120, 1440}};
+        // Shares of the monitor in its own aspect, for the borderless world.
+        if (monitor_known && EnumDisplaySettingsExW(info.szDevice, ENUM_CURRENT_SETTINGS, &mode, 0))
+            for (const double share : {1., .75, 2. / 3, .5}) {
+                const std::pair<int, int> size{int(mode.dmPelsWidth * share + .5), int(mode.dmPelsHeight * share + .5)};
+                if (std::find(sizes.begin(), sizes.end(), size) == sizes.end()) sizes.push_back(size);
+                if (share == 1. && monitor) *monitor = size;
+            }
         for (DWORD index = 0; monitor_known && EnumDisplaySettingsExW(info.szDevice, index, &mode, 0); ++index) {
             const int width = static_cast<int>(mode.dmPelsWidth), height = static_cast<int>(mode.dmPelsHeight);
             if (mode.dmBitsPerPel != 32 || width < 800 || height < 600) continue;
@@ -134,6 +141,8 @@ int configured_value(const RendererConfig& config, const char* key) {
 const char* g_running_renderer = nullptr;
 bool g_running_core = false;
 bool g_running_d3d12 = false;
+// Render and output size in effect (debug_overlay_set_world_size).
+std::array<std::atomic<unsigned>, 4> g_world_size{};
 // Core mode, host: the game process's address space (MB) from the control block.
 std::atomic<std::uint32_t> g_core_game_va_used_mb{0}, g_core_game_va_free_mb{0};
 
@@ -149,6 +158,11 @@ int active_upscaler(const RendererConfig& config) {
 // An option that has no effect under the current value of the one it
 // depends on: drawn greyed with a note, its own value kept for later.
 const char* blocked_option_note(const RendererConfig& config, const char* key) {
+    // A borderless Resolution is the world's render size itself.
+    if ((std::strcmp(key, "render_scale") == 0 || (std::strcmp(key, "upscaler_quality") == 0 && active_upscaler(config) != kUpscalerOff)) &&
+        configured_value(config, "display_mode") == 0 && configured_value(config, "window_width") > 0 &&
+        configured_value(config, "window_height") > 0)
+        return "set by Resolution";
     if (std::strcmp(key, "camera_pan_smoothing") == 0)
         return bridge_camera_pan_smoothing_unavailable_reason();
     // Ray tracing: only what an effect truly needs (a custom mix keeps every
@@ -422,6 +436,7 @@ struct DebugOverlay::Implementation {
     DisplaySettings display_apply{};
     char display_apply_result[256] = "";
     std::vector<std::pair<int, int>> window_sizes;
+    std::pair<int, int> monitor_size{};
     // Menu fonts: the built-in Latin font (with Cyrillic merged in for game
     // text) and a Windows UI font drawn as the default in Russian.
     ImFont* latin_font = nullptr;
@@ -2005,6 +2020,11 @@ void draw_player_setting(RendererConfig& config, const PlayerGraphicsSetting& se
                     config.set_integer("window_height", 0);
                 }
                 for (const auto& size : state.window_sizes) {
+                    // Borderless: only sizes of the monitor's own shape that fit it.
+                    if (configured_value(config, "display_mode") != 1 && state.monitor_size.first > 0 &&
+                        (size.first > state.monitor_size.first || size.second > state.monitor_size.second ||
+                         std::abs(double(size.first) * state.monitor_size.second / (double(size.second) * state.monitor_size.first) - 1.) > .01))
+                        continue;
                     char label[64]{};
                     format_window_size(label, sizeof(label), size.first, size.second);
                     if (ImGui::Selectable(label, size.first == width && size.second == height)) {
@@ -2020,13 +2040,13 @@ void draw_player_setting(RendererConfig& config, const PlayerGraphicsSetting& se
                 ImGui::CalcTextSize("x").x - 2.f * ImGui::GetStyle().ItemSpacing.x) * .5f);
             ImGui::SetNextItemWidth(field_width);
             if (ImGui::InputInt("##width", &width, 0, 0)) config.set_integer("window_width", width);
-            ImGui::SetItemTooltip(ui_text("Client width in pixels. Set both dimensions to 0 for the monitor's native size."));
+            ImGui::SetItemTooltip(ui_text("Width in pixels. Set both dimensions to 0 for the monitor's native size."));
             ImGui::SameLine();
             ImGui::TextUnformatted("x");
             ImGui::SameLine();
             ImGui::SetNextItemWidth(field_width);
             if (ImGui::InputInt("##height", &height, 0, 0)) config.set_integer("window_height", height);
-            ImGui::SetItemTooltip(ui_text("Client height in pixels. A window larger than the work area is fitted to the screen."));
+            ImGui::SetItemTooltip(ui_text("Height in pixels. A size larger than the screen is fitted to it."));
             ImGui::BeginDisabled(state.display_apply_pending);
             if (ImGui::Button(ui_text("Apply display"))) {
                 state.display_apply = {configured_value(config, "display_mode") == 1 ? DisplayMode::windowed : DisplayMode::borderless,
@@ -2035,8 +2055,12 @@ void draw_player_setting(RendererConfig& config, const PlayerGraphicsSetting& se
                 state.display_apply_result[0] = 0;
             }
             ImGui::EndDisabled();
-            ImGui::SetItemTooltip(ui_text("Apply without restarting. Borderless uses the monitor size; windowed fits the requested client size to the work area."));
+            ImGui::SetItemTooltip(ui_text("Apply without restarting. Borderless draws the 3D world at this resolution; windowed opens a window of this size."));
             if (state.display_apply_result[0]) ImGui::TextWrapped("%s", ui_text(state.display_apply_result));
+            if (g_world_size[0].load(std::memory_order_relaxed))
+                ImGui::TextDisabled(ui_text("World: %u x %u -> screen: %u x %u"), g_world_size[0].load(std::memory_order_relaxed),
+                    g_world_size[1].load(std::memory_order_relaxed), g_world_size[2].load(std::memory_order_relaxed),
+                    g_world_size[3].load(std::memory_order_relaxed));
         } else if (std::strcmp(setting.key, "frame_limit") == 0) {
             // Off / fixed rates / Custom; Custom shows a rate slider below.
             const char* labels = ui_choices("Off\0" "30\0" "60\0" "90\0" "120\0" "144\0" "165\0" "240\0" "Custom\0");
@@ -2206,7 +2230,7 @@ void draw_settings_window(DebugOverlay::Implementation& state, RendererConfig& c
         if (configured_value(config, "display_mode") != state.running_display[0] ||
             configured_value(config, "window_width") != state.running_display[1] ||
             configured_value(config, "window_height") != state.running_display[2])
-            ImGui::TextDisabled(ui_text("Display changes are pending. Use Apply display beside Window size."));
+            ImGui::TextDisabled(ui_text("Display changes are pending. Use Apply display beside Resolution."));
         state.settings_filter.Draw(ui_text("Search options"),-1.f);
         const float footer=ImGui::GetFrameHeightWithSpacing()+ImGui::GetStyle().ItemSpacing.y;
         if(ImGui::BeginTabBar("option_tabs")) {
@@ -2475,7 +2499,10 @@ HRESULT DebugOverlay::initialize(HWND window, ID3D11Device* device, ID3D11Device
     // The proxy sized the window from these values before the renderer existed.
     state->running_display = {configured_value(config_, "display_mode"), configured_value(config_, "window_width"),
                               configured_value(config_, "window_height")};
-    state->window_sizes = monitor_window_sizes(window);
+    // As read_display_settings: borderless uses the size since version 17.
+    if (state->running_display[0] != 1 && config_.settings_version() < 17)
+        state->running_display[1] = state->running_display[2] = 0;
+    state->window_sizes = monitor_window_sizes(window, &state->monitor_size);
     state->developer = renderer_developer_mode();
     state->large_address_aware = running_image_large_address_aware();
     remove_previous_patched_image();
@@ -3116,6 +3143,13 @@ bool DebugOverlay::consume_display_apply(DisplaySettings& settings) noexcept {
     implementation_->display_apply_pending = false;
     return true;
 }
+DisplaySettings DebugOverlay::applied_display() const noexcept {
+    std::lock_guard<std::recursive_mutex> guard(debug_overlay_lock());
+    if (!implementation_) return {};
+    const auto& running = implementation_->running_display;
+    return {running[0] == 1 ? DisplayMode::windowed : DisplayMode::borderless, running[1], running[2]};
+}
+
 void DebugOverlay::finish_display_apply(const DisplaySettings& settings, HRESULT result, const char* message) noexcept {
     std::lock_guard<std::recursive_mutex> guard(debug_overlay_lock());
     if (!implementation_) return;
@@ -3158,6 +3192,11 @@ bool DebugOverlay::initialized() const noexcept {
 void debug_overlay_set_running_renderer(const char* text, bool core) noexcept {
     g_running_renderer = text;
     g_running_core = core;
+}
+
+void debug_overlay_set_world_size(unsigned width, unsigned height, unsigned output_width, unsigned output_height) noexcept {
+    g_world_size[0].store(width, std::memory_order_relaxed); g_world_size[1].store(height, std::memory_order_relaxed);
+    g_world_size[2].store(output_width, std::memory_order_relaxed); g_world_size[3].store(output_height, std::memory_order_relaxed);
 }
 
 void debug_overlay_set_running_d3d12(bool running) noexcept {

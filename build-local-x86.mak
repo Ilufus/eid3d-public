@@ -42,7 +42,7 @@ RENDERER_OBJS = OBJDIR\build_version.obj OBJDIR\error_report.obj \
  OBJDIR\owned_terrain_views.obj OBJDIR\retained_static_scene.obj OBJDIR\retained_static_submission.obj OBJDIR\renderer.obj OBJDIR\renderer_device.obj \
  OBJDIR\renderer_frame.obj OBJDIR\renderer_native_queue.obj OBJDIR\renderer_surfaces.obj OBJDIR\renderer_shadows.obj OBJDIR\renderer_static_set.obj \
  OBJDIR\renderer_terrain.obj OBJDIR\renderer_flush.obj OBJDIR\renderer_ui.obj OBJDIR\renderer_native_d3d12.obj OBJDIR\renderer_diagnostics.obj OBJDIR\renderer_game.obj \
- OBJDIR\x64_remote_link.obj OBJDIR\renderer_neighbour_maps.obj OBJDIR\renderer_world_map_preview.obj \
+ OBJDIR\x64_remote_link.obj OBJDIR\renderer_neighbour_maps.obj OBJDIR\renderer_landscape_keep.obj OBJDIR\renderer_world_map_preview.obj \
  OBJDIR\renderer_liquid.obj OBJDIR\renderer_ambient_particles.obj OBJDIR\renderer_fire_burn.obj OBJDIR\renderer_wind_trails.obj OBJDIR\renderer_precipitation.obj OBJDIR\renderer_ground_cover.obj \
  OBJDIR\renderer_critters.obj OBJDIR\renderer_fur.obj OBJDIR\renderer_point_shadows.obj OBJDIR\renderer_occlusion.obj OBJDIR\renderer_ambient_occlusion.obj OBJDIR\renderer_fog.obj \
  OBJDIR\renderer_sky.obj OBJDIR\renderer_terrain2_cache.obj OBJDIR\renderer_terrain_face_cache.obj OBJDIR\renderer_vram_budget.obj OBJDIR\surface_upload.obj OBJDIR\render_profiler.obj \

@@ -546,9 +546,10 @@ void dlssg_release() noexcept { if (remote::g_dlss) remote::g_dlss->release_fram
 std::uint64_t dlssg_vram_estimate(UINT width, UINT height, UINT render_w, UINT render_h) noexcept {
     return remote::g_dlss ? remote::g_dlss->frame_generation_vram(width, height, render_w, render_h) : 0;
 }
-bool dlss_render_size(UINT out_w, UINT out_h, int mode, UINT& render_w, UINT& render_h, bool ray_reconstruction) noexcept {
+bool dlss_render_size(UINT out_w, UINT out_h, int mode, UINT& render_w, UINT& render_h, bool ray_reconstruction,
+                      DlssRenderBounds* bounds) noexcept {
     unsigned w = 0, h = 0;
-    if (!remote::g_dlss || !remote::g_dlss->optimal(out_w, out_h, mode, w, h, ray_reconstruction)) return false;
+    if (!remote::g_dlss || !remote::g_dlss->optimal(out_w, out_h, mode, w, h, ray_reconstruction, bounds)) return false;
     render_w = w; render_h = h;
     return true;
 }

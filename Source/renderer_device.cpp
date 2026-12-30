@@ -570,12 +570,17 @@ bool scene_thread_default() noexcept{return std::thread::hardware_concurrency()>
 // strands) split into fur_mode (off/on) and hair_strands (off/on), so either
 // can be turned off alone. A named preset takes
 // both from the table; Custom keeps its look: 2 -> both on, 1 -> fur only.
-constexpr int kSettingsVersion=15;
+// Version 16: terrain_face_cache 1 -> 0 (its per-turn page bakes cost more
+// than the blend they save).
+// Version 17: window_width x window_height also sets the borderless world's
+// render size. Borderless ignored a size left there before: it goes to 0 x 0.
+constexpr int kSettingsVersion=17;
 constexpr struct{const char* key;int version;float old_default;} kChangedDefaults[]={
  {"depth_of_field",1,2.f}, // 2 -> 0, in no preset (candidate-67)
  {"render_thread",1,0.f},  // off -> on, off below 4 logical processors (candidate-71)
  {"hud_width",12,2.f},     // 16:9 cap -> full width; in no preset
  {"fur_mode",5,0.f},       // prototype off -> full fur (High preset), in the player menu; an old 3 clamps to 2 (full)
+ {"terrain_face_cache",16,1.f}, // on -> off; in no preset
  {"rt_reflection_roughness",7,.4f}, // 0.4 -> 0.5; no ray tracing preset sets it, so every preset with reflections takes it
 };
 
@@ -658,6 +663,7 @@ void migrate_settings(RendererConfig& config,const wchar_t* save_path) noexcept 
  // Version 7: a tier saved in rt_quality overrode the rt_* options; its
  // values move into them (the look stays) and rt_quality goes back to Custom.
  const int rt_saved=saved<7?static_cast<int>(migrate_rt_quality(config)):static_cast<int>(RtQuality::custom);
+ if(saved<17&&configured_integer(config,"display_mode",0)!=1){config.set_integer("window_width",0);config.set_integer("window_height",0);}
  config.set_settings_version(kSettingsVersion);
  if(save_path&&config.save(save_path))config.clear_dirty();
  char detail[416];
@@ -921,8 +927,8 @@ config.register_integer("latency_pacing","Latency pacing","Presentation",0,0,1,1
 config.register_boolean("fg_frame_image","Frame generation inputs (D3D12)","Diagnostics",false,false,"D3D12 backend: the frame draws into its own image (world and interface) with a HUD-less copy of the world, then is copied to the screen before the F10 overlay, cursor, load reveal and gamma, as frame generation will need. Looks the same; costs two full-screen copies a frame. Harness captures write hudless.bmp beside ui_composition.bmp.");
 config.register_integer("renderer_backend","Renderer","Display",1,0,1,1,false,"0 Direct3D 11. 1 Direct3D 12: Direct3D 12 runs in the 64-bit render host and is needed for frame generation and NVIDIA Reflex. Applies after restarting the game. A graphics card that cannot start Direct3D 12 uses Direct3D 11 and the option turns itself off (the reason shows on screen and in host.log).");
 config.register_integer("display_mode","Display mode","Display",0,0,1,1,false,"0: borderless fullscreen on the primary monitor, 1: a movable window of the chosen window size. Use Apply display to change this during gameplay.");
-config.register_integer("window_width","Window width","Display",0,0,16384,1,false,"Client width of the windowed mode (0: the monitor's size). Use Apply display to change this during gameplay.");
-config.register_integer("window_height","Window height","Display",0,0,16384,1,false,"Client height of the windowed mode (0: the monitor's size). Use Apply display to change this during gameplay.");
+config.register_integer("window_width","Window width","Display",0,0,16384,1,false,"Width of the window, or of the 3D world in borderless fullscreen (0: the monitor's size). Use Apply display to change this during gameplay.");
+config.register_integer("window_height","Window height","Display",0,0,16384,1,false,"Height of the window, or of the 3D world in borderless fullscreen (0: the monitor's size). Use Apply display to change this during gameplay.");
 config.register_boolean("owned_ui_text","Owned interface text","Performance",false,false,owned_ui_text_forced()?
  "Interface text and line drawing is recorded instead of drawn, and a panel is redrawn (with the same GDI output) only when what it draws changes. Off draws every panel through GDI each time the game asks. (Forced on: the system code page isn't 1251, and only this path draws the game's Russian text readably.)":
  "Interface text and line drawing is recorded instead of drawn, and a panel is redrawn (with the same GDI output) only when what it draws changes. Off draws every panel through GDI each time the game asks.");
@@ -1161,7 +1167,7 @@ config.register_integer("terrain2_cache_ahead","Terrain 2.0 cache: windows ahead
 config.register_integer("terrain2_cache_density","Terrain 2.0 cache size (%)","Graphics",100,25,200,25,false,"Window side of the fine cache levels as a share of the size at which no cached texel is coarser than the per-pixel reference on flat ground (3x the screen's pixels per metre at depth 1). Lower: less video memory, softer ground near each level's edge.");
 config.register_integer("terrain2_cache_bake","Terrain 2.0 cache bake per frame (k texels)","Graphics",4096,256,65536,256,false,"Most cache texels baked in one frame (nearest levels last). While a level is incomplete the pixels that need it stay per pixel.");
 config.register_floating_point("terrain2_cache_bias","Terrain 2.0 cache level bias","Diagnostics",0.f,-1.f,1.f,.25f,false,"Shifts the cache level each pixel reads: negative sharper (needs a larger window), positive softer.");
-config.register_integer("terrain_face_cache","Terrain 2.0 face cache","Graphics",1,0,2,1,false,"With terrain 2.0 on. 0: faces (cliffs and slopes past the walk limit) compute their blend per pixel (the reference). 1: faces of the active map read a baked atlas of the finished blend (near-planar charts of the steep base triangles, pages baked on demand at power-of-two densities). 2: as 1 with cached face pixels tinted by level.");
+config.register_integer("terrain_face_cache","Terrain 2.0 face cache","Graphics",0,0,2,1,false,"With terrain 2.0 on. 0 (default): faces (cliffs and slopes past the walk limit) compute their blend per pixel (the reference). 1: faces of the active map read a baked atlas of the finished blend (near-planar charts of the steep base triangles, pages baked on demand at power-of-two densities). 2: as 1 with cached face pixels tinted by level.");
 config.register_integer("terrain_slim","Terrain slim pass","Graphics",2,0,3,1,false,"With the terrain 2.0 material cache on. 1: prepassed terrain draws first with a program without the per-pixel material (fewer registers); only the pixels the material and face caches miss draw again with the full program (the same image). 0: one pass with the full program (the reference). 2 (default): 1 with the D3D12 backend, 0 with D3D11 (where the two passes cost more than one). 3: as 1 with the second pass's pixels tinted red.");
 config.register_integer("coverage_cuts","Water and sky coverage cuts","Performance",63,0,63,1,false,"Direct3D 12 (the same image; for in-run comparison), switches added together. 1: the sky and the cave exit glow draw after the world depth prepass, which rejects their covered pixels. 2: the water reflection trace clears only the two targets its passes do not overwrite whole. 4: neighbour-map liquid sectors outside the view are not queued, and with none in view their liquid pass and its reflection frame are skipped. 8: the sky's final colour below the horizon is the haze alone (half of the reflection probe). 16: the cloud march and resolve run only over the screen box above the horizon. 32: the cloud shadow field integrates each ground column once and gathers its penumbra from that field. 0: off, 63 (default): all.");
 config.register_integer("terrain_slim_cuts","Terrain slim pass cuts","Performance",3,0,3,1,false,"Direct3D 12, with the terrain slim pass (the same image; for in-run comparison). 0: off. Bit 1: the slim pass draws programs compiled for plain terrain records (no crown impostor, foliage, unit or ground contact code). Bit 2 (with 1): a pixel the caches miss leaves the slim program before the lighting (the second pass shades it). 3 (default): both.");
@@ -1422,7 +1428,9 @@ void Renderer::apply_render_scale(){
  const int dlss=configured_dlss_mode(),fsr=configured_fsr_mode();
  const bool had_upscaler=temporal_upscaler();
  const bool suspension=update_upscaler_suspension(dlss>=0||fsr>=0);
- if(!suspension&&percent==render_scale_percent_&&dlss==dlss_mode_&&fsr==fsr_mode_)return;
+ const ClientSize chosen=applied_world_size();
+ const bool resized=chosen.width!=explicit_world_size_.width||chosen.height!=explicit_world_size_.height;
+ if(!suspension&&!resized&&percent==render_scale_percent_&&dlss==dlss_mode_&&fsr==fsr_mode_)return;
  render_scale_percent_=percent;
  const UINT old_width=width_,old_height=height_;const bool mode_changed=suspension||dlss!=dlss_mode_||fsr!=fsr_mode_;const int old_mode=dlss_mode_;
  dlss_mode_=dlss;fsr_mode_=fsr;set_world_size();
@@ -1461,18 +1469,46 @@ int Renderer::configured_fsr_mode() noexcept {
 
 // The world size: the FSR ratio of its mode, the host's DLSS render size for
 // its mode, else the output scaled by the render scale option.
+// With a borderless Resolution that size, inside the upscaler's limits, in
+// place of the upscaling quality and the render scale.
 void Renderer::set_world_size() noexcept {
+ explicit_world_size_=applied_world_size();
+ choose_world_size();
+ debug_overlay_set_world_size(width_,height_,output_width_,output_height_);
+}
+ClientSize Renderer::applied_world_size() const noexcept {
+ return borderless_render_size(debug_overlay_.applied_display(),int(output_width_),int(output_height_));
+}
+void Renderer::choose_world_size() noexcept {
+ dlss_feature_mode_=dlss_mode_;
+ const UINT chosen_w=UINT(explicit_world_size_.width),chosen_h=UINT(explicit_world_size_.height);
  // The global map screen (update_upscaler_suspension): the output size, no upscaler.
  if(upscaler_suspended_){width_=output_width_;height_=output_height_;return;}
+ if(chosen_w&&fsr_mode_>=0){ // FSR upscales up to 3x per side
+  width_=(std::max)(chosen_w,(output_width_+2)/3);height_=(std::max)(chosen_h,(output_height_+2)/3);return;}
  if(fsr_mode_>=0){width_=fsr_render_extent(output_width_,fsr_mode_);height_=fsr_render_extent(output_height_,fsr_mode_);return;}
+ if(chosen_w&&dlss_mode_>=0){
+  UINT best=~0u;
+  for(int mode=0;mode<=4;++mode){
+   UINT w=0,h=0;x64remote::DlssRenderBounds b;
+   if(!x64remote::dlss_render_size(output_width_,output_height_,mode,w,h,ray_reconstruction_on(),&b)||!w||!h||w>output_width_||h>output_height_)continue;
+   if(!b.min_w||!b.min_h||b.max_w<b.min_w||b.max_h<b.min_h)b={w,h,w,h}; // no range: its own size only
+   const UINT cw=std::clamp(chosen_w,b.min_w,(std::min)(b.max_w,output_width_)),ch=std::clamp(chosen_h,b.min_h,(std::min)(b.max_h,output_height_));
+   // First how far the limits move the chosen size, then the nearest mode.
+   const UINT moved=cw>chosen_w?cw-chosen_w:chosen_w-cw,away=w>chosen_w?w-chosen_w:chosen_w-w,cost=moved*65536u/output_width_*16u+away;
+   if(cost<best){best=cost;width_=cw;height_=ch;dlss_feature_mode_=mode;}
+  }
+  if(best!=~0u)return;
+ }
  if(dlss_mode_>=0){
   UINT w=0,h=0;
   if(x64remote::dlss_render_size(output_width_,output_height_,dlss_mode_,w,h,ray_reconstruction_on())&&w&&h&&w<=output_width_&&h<=output_height_){
    width_=w;height_=h;return;
   }
   char reason[96];std::snprintf(reason,sizeof(reason),"DLSS has no render size for %ux%u",output_width_,output_height_);
-  set_dlss_unavailable_reason(reason);bridge_append_probe_event("dlss_omitted",reason);dlss_mode_=-1;
+  set_dlss_unavailable_reason(reason);bridge_append_probe_event("dlss_omitted",reason);dlss_mode_=dlss_feature_mode_=-1;
  }
+ if(chosen_w){width_=chosen_w;height_=chosen_h;return;}
  width_=render_scale_extent(output_width_,render_scale_percent_);height_=render_scale_extent(output_height_,render_scale_percent_);
 }
 
@@ -2695,7 +2731,7 @@ constexpr ShaderGroup kShaderGroups[]={
  {"terrain2_cache",append_terrain2_cache_shader_programs,[](const RendererConfig& c){return configured_integer(c,"terrain2_cache",1)>0;},
   "terrain2_cache",[](RendererConfig& c){c.set_integer("terrain2_cache",0);}},
  // The face cache's bake (terrain_face_atlas.h).
- {"terrain_face_cache",append_terrain_face_cache_shader_programs,[](const RendererConfig& c){return configured_integer(c,"terrain_face_cache",1)>0;},
+ {"terrain_face_cache",append_terrain_face_cache_shader_programs,[](const RendererConfig& c){return configured_integer(c,"terrain_face_cache",0)>0;},
   "terrain_face_cache",[](RendererConfig& c){c.set_integer("terrain_face_cache",0);}},
  {"cave_gi",append_cave_irradiance_shader_programs,
   [](const RendererConfig& c){return configured_integer(c,"cave_gi",2)>0;},

@@ -6,6 +6,7 @@
 // instead of running terrain2Color.
 #include "graphics_settings.h"
 #include "terrain_face_atlas.h"
+#include "neighbour_reuse.h"
 #include "neighbour_piece.h"
 #include "worker_priority.h"
 #include "renderer.h"
@@ -904,7 +905,7 @@ const char* Renderer::face_atlas_reveal_wait() noexcept try {
         return false;
     };
     const char* name = nullptr; std::string neighbour;
-    if (face_atlas_job_ && (!face_atlas_ || !installed(face_atlas_))) name = "active";
+    if ((face_atlas_job_ || face_atlas_) && (!face_atlas_ || !installed(face_atlas_))) name = "active";
     for (unsigned k = 0; !name && k < terrain2_table_count_; ++k) {
         if (terrain2_table_[k] == 0) continue;
         for (const auto& n : gc_neighbours_)
@@ -923,12 +924,15 @@ const char* Renderer::face_atlas_reveal_wait() noexcept try {
 void Renderer::update_terrain_face_cache() noexcept try {
     if (scene_composited_) return;
     const auto& config = debug_overlay_.config();
-    const int mode = std::clamp(configured_integer(config, "terrain_face_cache", 1), 0, 2);
+    const int mode = std::clamp(configured_integer(config, "terrain_face_cache", 0), 0, 2);
     const bool on = mode > 0 && terrain2_table_count_ > 0 && native_world_clip_valid_ && !face_failed_ && !vram_face_cache_dropped() &&
         (d3d12_ || feature_level_ >= D3D_FEATURE_LEVEL_11_0);
     // Off (or unavailable) frees the atlases (the neighbours' too: their
     // grids stay for the next time it turns on), the tables and the pool.
     if (!on) {
+#ifdef _WIN64
+        if (mode == 0 && (face_atlas_ || face_atlas_job_)) neighbour_forget_atlases();
+#endif
         if (face_atlas_ || face_atlas_job_ || !face_maps_.empty() || face_color_ || face_color12_ || face_on_) release_terrain_face_cache();
         face_atlas_job_.reset();
         if (mode == 0) for (auto& n : gc_neighbours_) { n.face_job.reset(); n.face_atlas.reset(); }
@@ -948,9 +952,20 @@ void Renderer::update_terrain_face_cache() noexcept try {
     if (ambient_map_generation_ != face_map_) {
         release_terrain_face_cache(); face_map_ = ambient_map_generation_;
         face_atlas_job_.reset();
-        if (auto terrain = ambient_terrain_.lock()) face_atlas_job_ = start_terrain_face_atlas_job(nullptr, std::move(terrain), "");
+        if (auto terrain = ambient_terrain_.lock()) {
+#ifdef _WIN64
+            face_atlas_ = neighbour_landscape_atlas(terrain->identity.container_file_key); // the last world's, same map file
+            if (face_atlas_) bridge_append_probe_event("terrain_face_atlas", "reused published landscape atlas");
+#endif
+            if (!face_atlas_) face_atlas_job_ = start_terrain_face_atlas_job(nullptr, std::move(terrain), "");
+        }
     }
-    if (!face_atlas_ && face_atlas_job_ && face_atlas_job_->ready()) face_atlas_ = face_atlas_job_->result.get();
+    if (!face_atlas_ && face_atlas_job_ && face_atlas_job_->ready()) {
+        face_atlas_ = face_atlas_job_->result.get();
+#ifdef _WIN64
+        if (const auto terrain = ambient_terrain_.lock()) neighbour_keep_landscape_atlas(terrain->identity.container_file_key, face_atlas_);
+#endif
+    }
     // no bake and no read while a used material of any table map has no
     // atlas slice (a bake has no tile texture to fill that share). Pages are
     // dropped at each map change, so none holds a missing share; the header's
@@ -974,7 +989,7 @@ void Renderer::update_terrain_face_cache() noexcept try {
             else for (auto& n : gc_neighbours_) if (n.contact_map == m.contact_map) {
                 // Its atlas from its grid on a worker, taken once done (until
                 // then its faces shade per pixel); the job stays as "started".
-                if (!n.face_job && n.face_grid) n.face_job = start_terrain_face_atlas_job(n.face_grid, nullptr, "map=" + n.name + " ");
+                if (!n.face_atlas && !n.face_job && n.face_grid) n.face_job = start_terrain_face_atlas_job(n.face_grid, nullptr, "map=" + n.name + " ");
                 if (!n.face_atlas && n.face_job && n.face_job->ready()) n.face_atlas = n.face_job->result.get();
                 m.atlas = n.face_atlas; m.origin = n.origin; break;
             }

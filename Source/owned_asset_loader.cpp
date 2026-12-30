@@ -12,6 +12,7 @@
 #include <condition_variable>
 #include <cstdio>
 #include <cstring>
+#include <emmintrin.h>
 #include <deque>
 #include <functional>
 #include <limits>
@@ -32,6 +33,40 @@ std::uint64_t texture_alpha_inspections() noexcept {
     return g_texture_alpha_inspections.load(std::memory_order_relaxed);
 }
 #endif
+
+namespace {
+// Four 32-bit texels: a bit per texel whose alpha bits are all set.
+int packed32_opaque(const std::uint8_t* texels, __m128i mask) noexcept {
+    const __m128i raw = _mm_loadu_si128(reinterpret_cast<const __m128i*>(texels));
+    return _mm_movemask_ps(_mm_castsi128_ps(_mm_cmpeq_epi32(_mm_and_si128(raw, mask), mask)));
+}
+
+// The cut texels of one 4x4 block, bit row * 4 + column
+// (texture_alpha_texel_cut's rule for each texel).
+unsigned block_cut_bits(TextureAlphaFormat format, const std::uint8_t* block) noexcept {
+    std::uint64_t alpha = 0;
+    unsigned cut = 0;
+    if (format == TextureAlphaFormat::bc1) {
+        std::uint16_t first = 0, second = 0;
+        std::memcpy(&first, block, 2); std::memcpy(&second, block + 2, 2);
+        if (first > second) return 0;
+        std::memcpy(&alpha, block + 4, 4);
+        for (unsigned texel = 0; texel < 16; ++texel) cut |= unsigned(((alpha >> (texel * 2)) & 3) == 3) << texel;
+        return cut;
+    }
+    if (format == TextureAlphaFormat::bc2) {
+        std::memcpy(&alpha, block, 8);
+        if (alpha == UINT64_MAX) return 0;
+        for (unsigned texel = 0; texel < 16; ++texel) cut |= unsigned(((alpha >> (texel * 4)) & 15) != 15) << texel;
+        return cut;
+    }
+    std::memcpy(&alpha, block + 2, 6);
+    unsigned opaque = (block[0] == 255 ? 1u : 0u) | (block[1] == 255 ? 2u : 0u);  // a bit per selector
+    if (block[0] <= block[1]) opaque |= 0x80u | (block[0] == 255 && block[1] == 255 ? 0x3cu : 0u);
+    for (unsigned texel = 0; texel < 16; ++texel) cut |= ((~opaque >> ((alpha >> (texel * 3)) & 7)) & 1u) << texel;
+    return cut;
+}
+}
 
 bool texture_alpha_fully_opaque(const TextureAlphaPixels& source) noexcept {
 #ifdef EID3D11_TESTING
@@ -58,6 +93,21 @@ bool texture_alpha_fully_opaque(const TextureAlphaPixels& source) noexcept {
             if ((source.alpha_mask >> shift) > UINT32_MAX / 255u) return false;
         }
         if (!source.alpha_mask && !source.has_color_key) return true;
+        if (source.pixel_bytes == 4 && !source.has_color_key) {
+            const __m128i mask = _mm_set1_epi32(static_cast<int>(source.alpha_mask));
+            for (std::uint32_t y = 0; y < source.height; ++y) {
+                const auto* row = source.data + std::size_t(y) * source.pitch;
+                std::uint32_t x = 0;
+                for (; x + 4 <= source.width; x += 4)
+                    if (packed32_opaque(row + std::size_t(x) * 4, mask) != 15) return false;
+                for (; x < source.width; ++x) {
+                    std::uint32_t raw = 0;
+                    std::memcpy(&raw, row + std::size_t(x) * 4, 4);
+                    if ((raw & source.alpha_mask) != source.alpha_mask) return false;
+                }
+            }
+            return true;
+        }
         for (std::uint32_t y = 0; y < source.height; ++y)
             for (std::uint32_t x = 0; x < source.width; ++x) {
                 std::uint32_t raw = 0;
@@ -174,13 +224,42 @@ std::shared_ptr<const std::vector<std::uint8_t>> texture_alpha_cut_mask(
                 }
             }
         };
-        if (source.pixel_bytes == 4)
+        if (source.pixel_bytes == 4 && !source.has_color_key && source.width % 8 == 0) {
+            const __m128i alpha = _mm_set1_epi32(static_cast<int>(source.alpha_mask));
+            auto* bits = mask->data();
+            for (std::uint32_t y = 0; y < source.height; ++y) {
+                const auto* row = source.data + std::size_t(y) * source.pitch;
+                for (std::uint32_t x = 0; x < source.width; x += 8, row += 32)
+                    *bits++ = std::uint8_t(~(packed32_opaque(row, alpha) | (packed32_opaque(row + 16, alpha) << 4)));
+            }
+        } else if (source.pixel_bytes == 4)
             run([](const std::uint8_t* p) { std::uint32_t v; std::memcpy(&v, p, 4); return v; });
         else if (source.pixel_bytes == 2)
             run([](const std::uint8_t* p) { std::uint16_t v; std::memcpy(&v, p, 2); return std::uint32_t(v); });
         else
             run([](const std::uint8_t* p) {
                 return std::uint32_t(p[0]) | (std::uint32_t(p[1]) << 8) | (std::uint32_t(p[2]) << 16); });
+        return mask;
+    }
+    // Block-compressed: a block at a time. The width and height are whole
+    // blocks, so each block row is four bits inside one byte of the mask.
+    const bool blocks = source.format == TextureAlphaFormat::bc1 || source.format == TextureAlphaFormat::bc2 ||
+        source.format == TextureAlphaFormat::bc3;
+    const std::uint64_t block_row = std::uint64_t(source.width / 4) * (source.format == TextureAlphaFormat::bc1 ? 8u : 16u);
+    if (blocks && source.data && source.width % 4 == 0 && source.height % 4 == 0 && block_row <= source.pitch &&
+        std::uint64_t(source.height / 4 - 1) * source.pitch + block_row <= source.bytes) {
+        const std::size_t block_bytes = source.format == TextureAlphaFormat::bc1 ? 8u : 16u;
+        for (std::uint32_t y = 0; y < source.height; y += 4) {
+            const auto* block = source.data + std::size_t(y / 4) * source.pitch;
+            for (std::uint32_t x = 0; x < source.width; x += 4, block += block_bytes) {
+                const unsigned cut = block_cut_bits(source.format, block);
+                if (!cut) continue;
+                for (unsigned line = 0; line < 4; ++line) {
+                    const std::size_t bit = std::size_t(y + line) * source.width + x;
+                    (*mask)[bit / 8] |= std::uint8_t(((cut >> (line * 4)) & 15u) << (bit % 8));
+                }
+            }
+        }
         return mask;
     }
     for (std::uint32_t y = 0; y < source.height; ++y)
@@ -575,9 +654,15 @@ std::uint64_t mob_chunk_bytes(const std::vector<std::uint8_t>& bytes,
 
 bool parse_mob_chunks(const std::vector<std::uint8_t>& bytes,
                       std::uint32_t begin, std::uint32_t end,
-                      std::uint32_t parent,
+                      std::uint32_t parent, std::uint32_t depth,
                       std::vector<MobChunkRecord>& output,
                       ResourceFailure& failure) {
+    // Containers can nest in each other; a damaged file must not run the
+    // recursion out of stack.
+    if (depth > 32) {
+        fail(failure, ResourceFailureCode::parse, "MOB nesting exceeds 32 levels");
+        return false;
+    }
     std::uint32_t cursor = begin;
     while (cursor < end) {
         if (end - cursor < 8) {
@@ -600,7 +685,7 @@ bool parse_mob_chunks(const std::vector<std::uint8_t>& bytes,
         record.payload_bytes = record.total_bytes - 8;
         if (mob_container(record.id) &&
             !parse_mob_chunks(bytes, record.payload_offset, cursor + record.total_bytes,
-                              record.id, record.children, failure))
+                              record.id, depth + 1, record.children, failure))
             return false;
         cursor += record.total_bytes;
         output.push_back(std::move(record));
@@ -1107,7 +1192,7 @@ bool parse_mob_document(const ResourceBlob& blob, MobDocument& document,
     }
     root.payload_offset = 8;
     root.payload_bytes = root.total_bytes - 8;
-    if (!parse_mob_chunks(*blob.bytes, 8, root.total_bytes, kMobMain, root.children, failure))
+    if (!parse_mob_chunks(*blob.bytes, 8, root.total_bytes, kMobMain, 0, root.children, failure))
         return false;
     document.roots.push_back(std::move(root));
     extract_static_objects(*blob.bytes, document.roots, objects, include_levers);

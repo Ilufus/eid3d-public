@@ -781,7 +781,16 @@ bool ResourceStore::locate(const std::string& resource_name,
             return true;
         }
     }
-    const std::wstring relative(canonical.begin(), canonical.end());
+    // The name's bytes are in the ANSI code page, as the game opens files.
+    const int name_bytes = static_cast<int>(canonical.size());
+    const int wide = MultiByteToWideChar(CP_ACP, 0, canonical.data(), name_bytes, nullptr, 0);
+    std::wstring relative(wide > 0 ? static_cast<std::size_t>(wide) : 0u, L'\0');
+    if (wide <= 0 || MultiByteToWideChar(CP_ACP, 0, canonical.data(), name_bytes,
+                                         relative.data(), wide) != wide) {
+        fail(failure, ResourceFailureCode::invalid_name,
+             "resource name could not be converted to a file path");
+        return false;
+    }
     for (std::size_t index = 0; index < impl_->loose_roots.size(); ++index) {
         std::wstring path = impl_->loose_roots[index];
         if (!path.empty() && path.back() != L'\\' && path.back() != L'/')

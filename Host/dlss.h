@@ -38,7 +38,7 @@ public:
     // ray_reconstruction: Ray Reconstruction's own optimal settings (DLSS-RR
     // Integration Guide 5.5).
     bool optimal(unsigned out_w, unsigned out_h, int mode, unsigned& render_w, unsigned& render_h,
-                 bool ray_reconstruction = false) noexcept;
+                 bool ray_reconstruction = false, x64remote::DlssRenderBounds* bounds = nullptr) noexcept;
     // Evaluates on the immediate context (NGX preserves its state),
     // recreating the feature when its shape changes. False with `error`.
     bool evaluate(ID3D11DeviceContext* context, const x64remote::DlssEvaluateRecord& record, ID3D11Resource* color,
@@ -166,7 +166,8 @@ private:
     Shape shape_;
     // NGX bodies, run only on the NGX thread (dlss.cpp).
     void initialize_owned(ID3D11Device* device, const std::wstring& folder, x64remote::Capabilities& caps, Log log) noexcept;
-    bool optimal_owned(unsigned out_w, unsigned out_h, int mode, unsigned& render_w, unsigned& render_h, bool ray_reconstruction) noexcept;
+    bool optimal_owned(unsigned out_w, unsigned out_h, int mode, unsigned& render_w, unsigned& render_h, bool ray_reconstruction,
+                       x64remote::DlssRenderBounds* bounds) noexcept;
     bool evaluate_owned(ID3D11DeviceContext* context, const x64remote::DlssEvaluateRecord& record, ID3D11Resource* color,
                         ID3D11Resource* depth, ID3D11Resource* motion, ID3D11Resource* output, ID3D11Resource* exposure,
                         char* error, std::size_t error_bytes) noexcept;

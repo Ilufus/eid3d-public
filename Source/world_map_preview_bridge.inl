@@ -215,7 +215,10 @@ void __fastcall hook_map_preview_deactivate(void *self, void *) {
 BOOL __fastcall hook_map_preview_draw(void *self, void *, void *renderer) {
   const auto previous = g_map_preview_draw;
   g_map_preview_draw = {};
-  if (g_map_preview_active && g_map_preview_enabled) {
+  // The one-shot ID mask keeps the original section figures: a missing,
+  // rejected or still loading preview must not make a destination unclickable.
+  if (g_map_preview_active && g_map_preview_enabled &&
+      !g_map_preview_hit_test_depth) {
     publish_map_preview(self); // enabling only binds an existing loading cache
     // A rejected list cannot be correlated safely. Omit this screen's
     // colour draw visibly rather than rendering its old section visuals.
@@ -226,7 +229,7 @@ BOOL __fastcall hook_map_preview_draw(void *self, void *, void *renderer) {
     g_map_preview_draw.screen = self;
     // Native island bottom/rim and owned cells must share the interface depth
     // from the beginning of this map, not split at the first replaced cell.
-    if (!g_map_preview_hit_test_depth && g_map_preview_renderer)
+    if (g_map_preview_renderer)
       (void)g_map_preview_renderer->composite_world();
   }
   BOOL result = FALSE;
@@ -276,12 +279,6 @@ bool submit_map_preview_placed(void *renderer, void *figure) noexcept {
                      state) ||
         state < 0 || state > 2)
       throw std::runtime_error("World map preview: zone state unavailable");
-    // The undiscovered cover is the native FIG at shape0 and this exact
-    // placement. Its existing owned raw-mask draw is representation-equivalent;
-    // keep it so the colour cover's cached material never takes temporary
-    // GenerateHitTestDDS texture/default-colour state.
-    if (state == 0 && g_map_preview_hit_test_depth)
-      return false;
     // State0 keeps an owned native FIG/MapG cover, without real terrain,
     // scenery or outlines. Cache coverage and native ID ordinals stay exact.
     void *direct3d = nullptr;

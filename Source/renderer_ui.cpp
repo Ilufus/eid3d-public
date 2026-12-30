@@ -748,7 +748,9 @@ HRESULT Renderer::queue_character_pane_text(
    try{
     for(const auto& asset:residency.glyph_assets){
      auto& sent=core_glyphs_sent_[asset->identity];
-     if(sent.first==asset->generation&&sent.second==asset->revision)continue;
+     // Within a font generation a page only gains glyphs, so a newer revision
+     // serves a retained card's older one; never send the older over it.
+     if(sent.first==asset->generation&&sent.second>=asset->revision)continue;
      scene_ui::GlyphAtlas atlas;atlas.asset=*asset;
      core_post_command(atlas,"glyph_atlas");
      sent={asset->generation,asset->revision};
@@ -776,8 +778,19 @@ HRESULT Renderer::queue_character_pane_text(
  const widescreen::HudComposition composition=interface_space&&widescreen::interface_owned?widescreen::hud_blit:widescreen::HudComposition{};
  const std::size_t checkpoint=pending_blits_.size();
  try{
-  std::unordered_set<std::uint64_t> queued_assets;
-  queued_assets.reserve(frame.quads.size());
+  // Pages this call uploads: the newest (generation, revision) queued per key.
+  std::unordered_map<std::uint64_t,std::pair<std::uint64_t,std::uint64_t>> queued_assets;
+  const auto glyph_cached=[&](std::uint64_t key,const CharacterPaneGlyphAsset& asset){
+   const auto it=overlay_textures_.find(key);
+   if(it!=overlay_textures_.end()){
+    const auto& page=it->second;
+    if(page.resident()&&page.generation==asset.generation&&page.revision>=asset.revision&&page.width==asset.width&&page.height==asset.height)return true;
+   }
+   auto& queued=queued_assets[key];
+   if(queued.first==asset.generation&&queued.second>=asset.revision)return true;
+   queued={asset.generation,asset.revision};
+   return false;
+  };
   for(const auto& command:frame.quads){
    if(!command.asset||!command.asset->identity||!command.asset->generation||!command.asset->revision||!command.asset->width||!command.asset->height||command.asset->width>UINT_MAX/4u||command.asset->width>(std::numeric_limits<std::size_t>::max)()/command.asset->height||command.asset->coverage.size()!=static_cast<std::size_t>(command.asset->width)*command.asset->height||command.asset->coverage.size()>kMaximumCharacterPaneAtlasPixels){pending_blits_.resize(checkpoint);return E_INVALIDARG;}
    if(command.raster_scale>0.f){
@@ -816,7 +829,7 @@ HRESULT Renderer::queue_character_pane_text(
      std::min<LONG>({glyph.right,std::lround(map_x(clip_right)),(LONG)output_width_}),std::min<LONG>({glyph.bottom,std::lround(map_y(clip_bottom)),(LONG)output_height_})};
     if(visible.right<=visible.left||visible.bottom<=visible.top)continue;
     const double glyph_width=double(glyph.right-glyph.left),glyph_height=double(glyph.bottom-glyph.top);
-    std::uint64_t cache_key=command.asset->identity^0x4350474c59504831ull;auto cached=overlay_textures_.find(cache_key);bool cache_hit=cached!=overlay_textures_.end()&&cached->second.resident()&&cached->second.generation==command.asset->generation&&cached->second.revision==command.asset->revision&&cached->second.width==command.asset->width&&cached->second.height==command.asset->height;if(!cache_hit&&!queued_assets.insert(cache_key).second)cache_hit=true;
+    std::uint64_t cache_key=command.asset->identity^0x4350474c59504831ull;const bool cache_hit=glyph_cached(cache_key,*command.asset);
     PendingBlit pending{};pending.source_id=command.asset->identity;pending.cache_key=cache_key;pending.generation=command.asset->generation;pending.revision=command.asset->revision;pending.ui_epoch=ui_epoch;pending.frame_serial=frame_serial;pending.cached=cache_hit;pending.batchable_text=command.atlas_page_index!=static_cast<std::size_t>(-1);pending.source=command.source;pending.destination=visible;pending.composition=composition;pending.width=command.asset->width;pending.height=command.asset->height;pending.pitch=command.asset->width*4u;pending.diffuse=command.color;
     pending.native_canvas=false;pending.output_space=true;pending.filtered_text=!exact;
     pending.u0=float((command.source.left+(visible.left-glyph.left)*source_width/glyph_width)/command.asset->width);pending.u1=float((command.source.left+(visible.right-glyph.left)*source_width/glyph_width)/command.asset->width);
@@ -839,7 +852,7 @@ HRESULT Renderer::queue_character_pane_text(
    RECT mapped{destination.left+MulDiv(pane_clip.left-sr.left,dw,sw),destination.top+MulDiv(pane_clip.top-sr.top,dh,sh),destination.left+MulDiv(pane_clip.right-sr.left,dw,sw),destination.top+MulDiv(pane_clip.bottom-sr.top,dh,sh)};RECT clipped=clip_ui_destination(mapped,composition,canvas_width(),canvas_height());if(clipped.right<=clipped.left||clipped.bottom<=clipped.top)continue;
    const float source_u0=(command.source.left+(pane_clip.left-placed.left)*(float)asset_source_width/command_width)/command.asset->width,source_v0=(command.source.top+(pane_clip.top-placed.top)*(float)asset_source_height/command_height)/command.asset->height,source_u1=(command.source.left+(pane_clip.right-placed.left)*(float)asset_source_width/command_width)/command.asset->width,source_v1=(command.source.top+(pane_clip.bottom-placed.top)*(float)asset_source_height/command_height)/command.asset->height;
    const float mapped_width=(float)(mapped.right-mapped.left),mapped_height=(float)(mapped.bottom-mapped.top);if(mapped_width<=0||mapped_height<=0)continue;
-   std::uint64_t cache_key=command.asset->identity^0x4350474c59504831ull;auto cached=overlay_textures_.find(cache_key);bool cache_hit=cached!=overlay_textures_.end()&&cached->second.resident()&&cached->second.generation==command.asset->generation&&cached->second.revision==command.asset->revision&&cached->second.width==command.asset->width&&cached->second.height==command.asset->height;if(!cache_hit&&!queued_assets.insert(cache_key).second)cache_hit=true;
+   std::uint64_t cache_key=command.asset->identity^0x4350474c59504831ull;const bool cache_hit=glyph_cached(cache_key,*command.asset);
    PendingBlit pending{};pending.source_id=command.asset->identity;pending.cache_key=cache_key;pending.generation=command.asset->generation;pending.revision=command.asset->revision;pending.ui_epoch=ui_epoch;pending.frame_serial=frame_serial;pending.cached=cache_hit;pending.batchable_text=command.atlas_page_index!=static_cast<std::size_t>(-1);pending.source=command.source;pending.destination=clipped;pending.composition=composition;pending.width=command.asset->width;pending.height=command.asset->height;pending.pitch=command.asset->width*4u;pending.diffuse=command.color;pending.u0=source_u0+(clipped.left-mapped.left)*(source_u1-source_u0)/mapped_width;pending.v0=source_v0+(clipped.top-mapped.top)*(source_v1-source_v0)/mapped_height;pending.u1=source_u1-(mapped.right-clipped.right)*(source_u1-source_u0)/mapped_width;pending.v1=source_v1-(mapped.bottom-clipped.bottom)*(source_v1-source_v0)/mapped_height;
    if(!cache_hit)pending.text_asset=command.asset;
    pending_blits_.push_back(std::move(pending));
@@ -1212,6 +1225,10 @@ void Renderer::retire_world_textures(std::uint64_t since) noexcept try{
   if(bucket.texture_srv)drawn.insert(bucket.texture_srv.Get());
   if(bucket.texture_d3d12)drawn12.insert(bucket.texture_d3d12.get());
  }
+ // The landscape a same-map reload keeps draws from its records without a
+ // lookup or a new group selection: a live record keeps its texture.
+ for(const auto& record:native_instance_records_)
+  if(record.occupied&&record.command.texture12)drawn12.insert(record.command.texture12.get());
  std::uint64_t retired=0;
  std::lock_guard<std::mutex> guard(native_owned_textures_lock_);
  for(auto entry=native_owned_textures_.begin();entry!=native_owned_textures_.end();){
@@ -1457,7 +1474,9 @@ HRESULT Renderer::render_pending_blits(){
 #endif
     hr=device_->CreateShaderResourceView(cached.texture.Get(),nullptr,&cached.srv);if(FAILED(hr)){cached={};return hr;}
    }
-   if(!pending.cached){
+   // Text: a quad queued earlier may already have uploaded a newer page.
+   const bool covered=pending.text_asset&&cached.generation==pending.generation&&cached.revision>=pending.revision;
+   if(!pending.cached&&!covered){
     const std::uint32_t* upload=pending.pixels.data();
     if(pending.text_asset){
      if(pending.text_asset->identity!=pending.source_id||pending.text_asset->generation!=pending.generation||pending.text_asset->revision!=pending.revision||pending.text_asset->width!=pending.width||pending.text_asset->height!=pending.height||pending.text_asset->coverage.size()!=static_cast<std::size_t>(pending.width)*pending.height||pending.text_asset->coverage.size()>kMaximumCharacterPaneAtlasPixels)return E_INVALIDARG;
@@ -1648,7 +1667,9 @@ HRESULT Renderer::render_pending_blits_d3d12(){
     const HRESULT hr=d3d12_->create_texture(pending.width,pending.height,DXGI_FORMAT_B8G8R8A8_UNORM,cached.d3d12);
     if(FAILED(hr)){cached={};return hr;}
    }
-   if(!pending.cached){
+   // Text: a quad queued earlier may already have uploaded a newer page.
+   const bool covered=pending.text_asset&&cached.generation==pending.generation&&cached.revision>=pending.revision;
+   if(!pending.cached&&!covered){
     const std::uint32_t* upload=pending.pixels.data();
     if(pending.text_asset){
      if(pending.text_asset->identity!=pending.source_id||pending.text_asset->generation!=pending.generation||pending.text_asset->revision!=pending.revision||pending.text_asset->width!=pending.width||pending.text_asset->height!=pending.height||pending.text_asset->coverage.size()!=static_cast<std::size_t>(pending.width)*pending.height||pending.text_asset->coverage.size()>kMaximumCharacterPaneAtlasPixels)return E_INVALIDARG;
@@ -2292,7 +2313,7 @@ void CharacterPaneText::run(Renderer& renderer){
  for(std::size_t index=0;index<frame.quads.size()&&index<assets.size();++index){
   const auto& key=assets[index];
   const auto found=key.present?renderer.core_glyphs_.find(key.identity):renderer.core_glyphs_.end();
-  if(found!=renderer.core_glyphs_.end()&&found->second->generation==key.generation&&found->second->revision==key.revision)
+  if(found!=renderer.core_glyphs_.end()&&found->second->generation==key.generation&&found->second->revision>=key.revision)
    frame.quads[index].asset=found->second;
  }
  Renderer::report_scene_failure("queue_character_pane_text",

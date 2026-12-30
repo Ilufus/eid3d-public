@@ -30,6 +30,7 @@
 // hardware size. EID3D11_VRAM_BUDGET_MB=<MiB> replaces the budget (and
 // enforces it on any adapter) so a large card can rehearse a small one.
 #include "renderer.h"
+#include "neighbour_reuse.h"
 #include "graphics_settings.h"
 #include "terrain2_cache.h"
 #include "engine_bridge.h"
@@ -581,6 +582,13 @@ void Renderer::update_vram_budget() noexcept{
  if(v.level&&v.usage_at_step[v.level]>v.usage)
   v.step_savings[v.level]=(std::max)(v.step_savings[v.level],v.usage_at_step[v.level]-v.usage);
  if(v.usage>high){
+#ifdef _WIN64
+  // Kept neighbours of another world go first; the next poll measures what that freed.
+  if(neighbour_drop_cached_pieces()){
+   bridge_report_event("vram_budget","discarded the neighbour reuse cache under video memory pressure");
+   return;
+  }
+#endif
   v.restore_polls=0;
   const std::uint64_t excess=v.usage-low;
   const std::uint64_t freed=evict_idle_textures_for_budget(excess,v.level>=3?kTopIdleFrames:kIdleFrames);

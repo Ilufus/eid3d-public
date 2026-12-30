@@ -32,6 +32,7 @@
 #include "ambient_occlusion.h"
 #include "ambient_terrain_grids.h"
 #include "liquid_surf.h"
+#include "neighbour_client.h"
 #include "neighbour_maps.h"
 #include "neighbour_piece.h"
 #include "ground_cover_neighbour.h"
@@ -4279,6 +4280,23 @@ void Renderer::release_ground_cover_world() noexcept {
     if (gc_neighbours_.empty()) decltype(gc_neighbours_)().swap(gc_neighbours_);
 }
 
+// A reload of the same map (release_world_state) keeps the map's fields,
+// pools and paint; everything units, spells or live objects wrote starts over.
+void Renderer::reset_ground_cover_save_state() noexcept {
+    bridge_release_ground_contacts();
+    // The next sun pass draws the last recorded casters: those of the old play.
+    gc_shadow_ready_ = false;
+    for (auto& pass : gc12_.casters) { pass.frame.clear(); pass.ground.reset(); }
+    gc_hosted_frame_ = {}; gc_hosted_uploaded_ = UINT64_MAX; gc_hosted_count_ = 0; release_hosted_tiers();
+    gc12_.hosted.reset(); gc12_.hosted_vertices.reset(); gc12_.hosted_indices.reset(); gc12_.hosted_art.reset();
+    gc_object_mask_current_ = false; gc_object_input_.clear(); gc_object_drawn_.clear();
+    gc_footprint_input_.clear(); gc_trail_recovery_ = 0; gc_trail_seconds_ = -1; // the next field clears first
+    snow_terrain12_.reset();
+    gc_snow_valid_ = false; gc_snow_seconds_ = -1; gc_snow_index_ = 0; gc_snow_tiles_ = {}; gc_snow_active_ = {}; gc_snow_full_writes_ = 0;
+    gc_snow_tracks_.clear(); gc_snow_prints_.clear(); gc_snow_history_.clear(); gc_snow_segment_input_.clear();
+    gc_unit_input_.clear(); gc_unit_trails_.clear();
+}
+
 // Shaders load on a worker as soon as the option is on, so no frame waits;
 // cover stays absent until they are ready. The build embeds their bytecode
 // (shader_cache.h); FXC (about 37 s over the shared world source) runs only
@@ -4855,8 +4873,8 @@ void Renderer::add_ground_cover_neighbour(const NeighbourPiece& upload,
     } catch (...) { report("omitted reason=cpu_allocation"); }
 }
 
-void Renderer::apply_neighbour_tile_families(GcNeighbour& n) noexcept try {
-    if (!n.families.ready()) return;
+bool Renderer::apply_neighbour_tile_families(GcNeighbour& n) noexcept try {
+    if (!n.families.ready()) return false;
     const auto families = n.families.get();
     const auto sand = terrain_tile_sand_slots(families);
     const auto bare = terrain_tile_bare_corners(families);
@@ -4883,18 +4901,30 @@ void Renderer::apply_neighbour_tile_families(GcNeighbour& n) noexcept try {
             n.blend_vertex = owned_terrain_tile_vertex_families(input, families);
             n.blend_drawable = owned_terrain_tile_blend_drawable(input, families);
             n.blend_families = std::make_shared<const TerrainTileFamilies>(families);
-            update_terrain_tile_blend_seams();
-            return;
+            return true;
         }
         char text[320];
         std::snprintf(text, sizeof(text), "map=%s terrain_tile_blend=omitted reason=no_families (%s)", n.name.c_str(), families.source.c_str());
         bridge_neighbour_diagnostic(text);
     }
     n.blend_input.reset(); std::vector<std::array<std::uint32_t,4>>().swap(n.contact_rows);
+    return false;
 } catch (...) {
     n.blend_input.reset(); std::vector<std::array<std::uint32_t,4>>().swap(n.contact_rows);
     n.blend_families.reset(); n.blend_vertex.clear(); n.blend_drawable.clear();
     bridge_neighbour_diagnostic("neighbour tile families could not be applied; its transitions keep their tile art");
+    return false;
+}
+
+// Each neighbour's families as soon as they load, then the shared edges once
+// for all of them: a rebuild after each one built every touching map again.
+// Under the load picture that waits for the last neighbour (the reveal waits
+// for it too, and settles frames past it); in play each frame's arrivals join.
+void Renderer::apply_neighbour_tile_families() noexcept {
+    for (auto& n : gc_neighbours_) tile_blend_seams_waiting_ = apply_neighbour_tile_families(n) || tile_blend_seams_waiting_;
+    if (!tile_blend_seams_waiting_ || (load_reveal_holding_ && !neighbour_client_settled(neighbours_.epoch))) return;
+    tile_blend_seams_waiting_ = false;
+    update_terrain_tile_blend_seams();
 }
 
 void Renderer::update_terrain_tile_blend_seams() noexcept try {
@@ -6631,10 +6661,10 @@ HRESULT Renderer::render_ground_cover(const FixedState& frame, const std::array<
         transition_profile_pass("ground_cover_neighbours");
         context_->OMSetDepthStencilState(gc_depth_.Get(), 0); // neighbour cover: no prepass, its own sun filter
         UINT neighbour_draws = 0;
+        apply_neighbour_tile_families();
         for (std::size_t index = 0; index < gc_neighbours_.size();) {
             auto& n = gc_neighbours_[index];
             ++index;
-            apply_neighbour_tile_families(n);
             const float nx = float(n.tiles_x) * 2, ny = float(n.tiles_y) * 2;
             const float low = n.lowest + n.origin[2], high = n.highest + n.origin[2];
             float corner_reach = 0;

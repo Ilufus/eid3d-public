@@ -1,6 +1,7 @@
 #include "graphics_settings.h"
 #include "neighbour_maps.h"
 #include "neighbour_piece.h"
+#include "neighbour_reuse.h"
 #include "ground_cover_neighbour.h"
 #include "owned_resource_runtime.h"
 #include "owned_asset_loader.h"
@@ -23,6 +24,7 @@
 #include <unordered_set>
 #include <atomic>
 #include <condition_variable>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <mutex>
@@ -80,6 +82,23 @@ struct Stream {
     std::uint64_t run = 0, exited = 0;
     // Layout-order slots: a neighbour's piece, or empty after a failed decode.
     std::map<std::size_t, std::unique_ptr<NeighbourPiece>> ready;
+#ifdef _WIN64
+    // The last complete neighbour set, for the next world on the same
+    // landscape (neighbour_reuse.h; under lock). Only immutable pieces and the
+    // GPU allocations they finished: draws, live entities and map handles are
+    // registered again in every world. The worker only compares and hands the
+    // set over; it never drops one, as the last GPU reference must go on the
+    // renderer thread (clear_incomplete: neighbour_maps_take drops it there).
+    std::wstring dataset;                 // dataset_version of the current stream
+    std::map<std::size_t,std::unique_ptr<NeighbourPiece>> completed;
+    std::map<const TerrainFaceGrid*,std::shared_ptr<const TerrainFaceAtlas>> atlases;
+    std::shared_ptr<const TerrainFaceAtlas> landscape_atlas;
+    std::uint64_t active_version=0, completed_version=0; // the active terrain's container_file_key
+    std::uint64_t retained_bytes=0;
+    std::uint64_t handed_bytes=0; // retained_bytes of the set handed over whole to this stream (0: decoded)
+    bool collect=false, clear_incomplete=false;
+    void drop_kept() noexcept {completed.clear();atlases.clear();landscape_atlas.reset();retained_bytes=0;}
+#endif
     // Set when the stream stops: ends a tile family load in flight early.
     std::atomic<bool> cancel{false};
     std::size_t next_take = 0;
@@ -550,6 +569,72 @@ std::string read_layout(const std::wstring& file) {
     if(!input.read(json.data(),std::streamsize(json.size())))throw std::runtime_error("Cannot read neighbour layout");
     return json;
 }
+#ifdef _WIN64
+constexpr std::uint64_t kKeptPieceBytes=1024ull*1024*1024;
+// Every file the stream may read for this map, by identity, size and times:
+// the layout, its selected MPR/MOB files (which may be outside the mounts), the
+// archives and every loose file. Empty: not comparable (a file that cannot be
+// read, a linked folder, over 4096 loose files), so nothing is reused.
+// alone: the map has no neighbours (a camp, a dungeon, the menu).
+// File I/O: the stream's worker only.
+template<class Stopped> std::wstring dataset_version(const std::string& mpr,const ResourceStoreConfig& mounts,
+    const std::wstring& file,const std::string& sea,const Stopped& stopped,std::size_t& files,bool& alone) noexcept try {
+    namespace fs=std::filesystem;
+    if(file.empty())return {};
+    const auto layout=parse_neighbour_layout(read_layout(file));
+    const auto name=map_name(mpr);
+    if(!neighbour_layout_find_active(layout,"deja-vu",name)){alone=true;return {};}
+    const auto selections=select_neighbour_layout(layout,"deja-vu",name);
+    if(selections.empty()){alone=true;return {};}
+    const auto root=file.substr(0,file.find_last_of(L"/\\")+1);
+    std::wstring stamp;
+    const auto add=[&](const std::wstring& value){stamp.append(value);stamp.push_back(0);};
+    // Names in the game's code page: their bytes, only ever compared.
+    const auto add_bytes=[&](const std::string& value){for(const unsigned char c:value)stamp.push_back(c);stamp.push_back(0);};
+    add_bytes(name);add_bytes(sea);
+    const auto version=[&](const std::wstring& path){
+        if(stopped())return false;
+        ++files;add(path);
+        const HANDLE f=CreateFileW(path.c_str(),FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,
+            nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+        if(f==INVALID_HANDLE_VALUE) {
+            const auto code=GetLastError();
+            if(code!=ERROR_FILE_NOT_FOUND && code!=ERROR_PATH_NOT_FOUND)return false;
+            add(L"missing");return true;
+        }
+        BY_HANDLE_FILE_INFORMATION info{};FILE_BASIC_INFO basic{};
+        const bool ok=GetFileInformationByHandle(f,&info)&&GetFileInformationByHandleEx(f,FileBasicInfo,&basic,sizeof(basic));
+        CloseHandle(f);
+        if(!ok)return false;
+        for(const auto v:{std::uint64_t(info.dwVolumeSerialNumber),(std::uint64_t(info.nFileIndexHigh)<<32)|info.nFileIndexLow,
+            (std::uint64_t(info.nFileSizeHigh)<<32)|info.nFileSizeLow,std::uint64_t(basic.LastWriteTime.QuadPart),
+            std::uint64_t(basic.ChangeTime.QuadPart)})add(std::to_wstring(v));
+        return true;
+    };
+    if(!version(file))return {};
+    for(const auto& selection:selections) {
+        const auto& p=selection.placement;
+        if(!version(selected_path(root,p.mpr_path,".mpr")))return {};
+        if(!p.mob_path.empty() && !version(selected_path(root,p.mob_path,".mob")))return {};
+    }
+    for(const auto kind:mounts.archive_kinds)add(std::to_wstring(kind));
+    for(const auto& path:mounts.archives)if(!version(path))return {};
+    for(const auto& path:mounts.loose_roots) {
+        add(path);
+        if(!fs::exists(path))continue;
+        std::vector<std::wstring> loose;
+        for(const auto& item:fs::recursive_directory_iterator(path)) {
+            if(item.is_directory()) {
+                if(GetFileAttributesW(item.path().c_str())&FILE_ATTRIBUTE_REPARSE_POINT)return {};
+            } else if(item.is_regular_file())loose.push_back(item.path().wstring());
+            if(loose.size()>4096)return {};
+        }
+        std::sort(loose.begin(),loose.end());
+        for(const auto& path_name:loose)if(!version(path_name))return {};
+    }
+    return stamp;
+} catch(...) {return {};}
+#endif
 void run(Stream& s,std::string active,std::uint64_t epoch,ResourceStoreConfig mounts,std::uint64_t id,std::string no_sea_maps,
     NeighbourStreamSource source_inputs) {
     const BackgroundWorkerPriority priority;
@@ -560,6 +645,34 @@ void run(Stream& s,std::string active,std::uint64_t epoch,ResourceStoreConfig mo
     };
     try {
         const auto& file=source_inputs.layout_file;
+#ifdef _WIN64
+        // A map without neighbours leaves the kept set for the way back.
+        bool alone=false;
+        {
+            // Stamped before anything is decoded: a file changed after this
+            // differs at the next world.
+            const auto start=std::chrono::steady_clock::now();
+            bool d3d12=false;std::size_t files=0;
+            {std::lock_guard<std::mutex> guard(device_lock);d3d12=stream_preparer()!=nullptr;}
+            auto key=d3d12?dataset_version(active,mounts,file,no_sea_maps,
+                [&]{std::lock_guard<std::mutex> guard(s.lock);return stopped();},files,alone):std::wstring{};
+            char text[192]{};
+            {
+                std::lock_guard<std::mutex> guard(s.lock);
+                if(!stopped() && alone) {
+                    if(!s.completed.empty())std::snprintf(text,sizeof(text),"map=%s has no neighbours: %zu pieces stay kept",active.c_str(),s.completed.size());
+                } else if(!stopped()) {
+                    const bool same=!key.empty() && s.collect && key==s.dataset;
+                    std::snprintf(text,sizeof(text),"map=%s compared %zu files in %.1f ms: %s; %zu pieces kept",active.c_str(),files,
+                        std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count(),
+                        key.empty()?"not comparable":same?"same landscape":"another landscape",s.completed.size());
+                    if(!same){s.completed_version=0;s.clear_incomplete=true;}
+                    s.dataset=std::move(key);s.collect=!s.dataset.empty();
+                }
+            }
+            if(*text)bridge_append_probe_event("neighbour_reuse",text);
+        }
+#endif
         if(file.empty())throw std::runtime_error("Neighbour maps: loaded addon unavailable (no layout file)");
         if(!profile_matches(mounts,file))throw std::runtime_error("No verified neighbour resource profile");
         const auto root=file.substr(0,file.find_last_of(L"/\\")+1);
@@ -574,6 +687,30 @@ void run(Stream& s,std::string active,std::uint64_t epoch,ResourceStoreConfig mo
         }
         const auto neighbours=entry?select_neighbour_layout(layout,"deja-vu",map_name(active)):std::vector<NeighbourSelection>{};
         {std::lock_guard<std::mutex> guard(s.lock);if(s.run==id)s.total=neighbours.size();}
+#ifdef _WIN64
+        const auto reusable=[&]{return s.collect && s.completed_version && !neighbours.empty() && s.completed.size()==neighbours.size();};
+        bool possible=false;
+        {std::lock_guard<std::mutex> guard(s.lock);possible=!stopped() && reusable();}
+        // The pieces are welded to the active terrain: only the file this
+        // world actually published (a save can select another MPR of the same
+        // name) takes them over.
+        for(const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(60);
+            possible && std::chrono::steady_clock::now()<deadline;) {
+            const auto terrain=source_inputs.active_terrain?source_inputs.active_terrain():nullptr;
+            std::unique_lock<std::mutex> guard(s.lock);
+            if(stopped())break;
+            if(!terrain){s.wake.wait_for(guard,std::chrono::milliseconds(5));continue;}
+            if(!reusable() || terrain->identity.container_file_key!=s.completed_version)break;
+            s.active_version=s.completed_version;s.handed_bytes=s.retained_bytes;s.retained_bytes=0;s.ready.swap(s.completed);
+            for(auto& slot:s.ready){slot.second->epoch=epoch;slot.second->fog_culled=0;slot.second->fog_cull={};}
+            s.resident=static_cast<unsigned>(s.ready.size());s.finished=true;s.exited=(std::max)(s.exited,id);
+            guard.unlock();
+            s.wake.notify_all();
+            bridge_append_probe_event("neighbour_reuse",("reused "+std::to_string(neighbours.size())+" prepared pieces for "+active).c_str());
+            return;
+        }
+        {std::lock_guard<std::mutex> guard(s.lock);if(!stopped() && !alone)s.clear_incomplete=true;}
+#endif
         std::size_t next_claim=0; // guarded by s.lock
         // Ordered weld: the decoder holding neighbour `next_weld` welds it
         // against the active map's edge strips and every earlier welded
@@ -653,6 +790,10 @@ void run(Stream& s,std::string active,std::uint64_t epoch,ResourceStoreConfig mo
                 }
                 strips=neighbour_edge_strips(*active_terrain,0,0);
                 active_rim=owned_terrain_liquid_rim(*active_terrain);
+#ifdef _WIN64
+                {std::lock_guard<std::mutex> guard(s.lock);
+                    if(!stopped())s.active_version=active_terrain->identity.container_file_key;}
+#endif
             }
             // Freshly decoded and not yet shared: nothing else reads it.
             auto& terrain=const_cast<TerrainCpuAsset&>(*upload.map->terrain);
@@ -934,7 +1075,20 @@ std::size_t neighbour_weld_edge_shading(TerrainCpuAsset& terrain,double x,double
     }
     return welded;
 }
-void neighbour_maps_enable(bool value) noexcept {enabled.store(value,std::memory_order_release);}
+#ifdef _WIN64
+static void forget_kept_pieces() noexcept {
+    auto& s=stream();std::lock_guard<std::mutex> guard(s.lock);
+    s.collect=false;s.completed_version=0;s.dataset.clear();s.drop_kept();
+}
+#endif
+void neighbour_maps_enable(bool value) noexcept {
+    const bool was=enabled.exchange(value,std::memory_order_acq_rel);
+#ifdef _WIN64
+    if(was && !value)forget_kept_pieces();
+#else
+    (void)was;
+#endif
+}
 bool neighbour_maps_enabled() noexcept {return enabled.load(std::memory_order_acquire);}
 std::wstring neighbour_layout_file() {return layout_file();}
 std::string neighbour_map_name(const std::string& mpr) {return map_name(mpr);}
@@ -954,6 +1108,9 @@ bool neighbour_texture_is_resident(const std::string& key) noexcept {
     std::lock_guard<std::mutex> guard(resident_lock);return resident_textures.count(key)!=0;
 }
 void neighbour_maps_set_d3d12(std::shared_ptr<D3D12Preparer> preparer) noexcept {
+#ifdef _WIN64
+    if(!preparer)forget_kept_pieces(); // their GPU objects go before the device
+#endif
     std::lock_guard<std::mutex> guard(device_lock);stream_preparer()=std::move(preparer);
 }
 void neighbour_maps_set_device(ID3D11Device* device) noexcept {
@@ -1052,7 +1209,14 @@ static void start_stream(const std::string& mpr,std::uint64_t epoch,const Resour
     try {
         {std::lock_guard<std::mutex> guard(prebuilt_record_lock);prebuilt_record.clear();}
         {std::lock_guard<std::mutex> guard(s.lock);s.epoch=epoch;s.held=restart;s.stop=false;s.finished=false;
-            s.ready.clear();s.next_take=0;s.total=0;s.resident=0;s.in_upload=false;id=++s.run;}
+            s.ready.clear();s.next_take=0;s.total=0;s.resident=0;s.in_upload=false;id=++s.run;
+#ifdef _WIN64
+            // A set the last worker found outdated goes now (renderer thread):
+            // a map without neighbours never takes a piece, which drops it.
+            if(s.clear_incomplete)s.drop_kept();
+            s.active_version=0;s.clear_incomplete=false;s.handed_bytes=0; // the worker compares the kept set
+#endif
+        }
         s.cancel.store(false,std::memory_order_relaxed);
         s.worker=std::thread(run,std::ref(s),mpr,epoch,mounts,id,no_sea_maps,std::move(source));
     } catch(...) {
@@ -1088,9 +1252,33 @@ void neighbour_maps_world_changed(std::uint64_t epoch) noexcept {
     }
     neighbour_maps_stop();
 }
+#ifdef _WIN64
+namespace {
+// The caller holds s.lock.
+bool adopted_set_confirmed(const Stream& s,std::uint64_t epoch,std::size_t adopted) noexcept {
+    return epoch && s.epoch==epoch && s.held && s.finished && !s.next_take && !s.in_upload && s.handed_bytes &&
+        s.total && s.total==adopted && s.ready.size()==s.total && s.completed.empty() && !s.clear_incomplete;
+}
+}
+bool neighbour_maps_adopted_confirmed(std::uint64_t epoch,std::size_t adopted) noexcept {
+    auto& s=stream();std::lock_guard<std::mutex> guard(s.lock);
+    return adopted_set_confirmed(s,epoch,adopted);
+}
+bool neighbour_maps_keep_adopted(std::uint64_t epoch,std::size_t adopted) noexcept {
+    auto& s=stream();std::lock_guard<std::mutex> guard(s.lock);
+    if(!adopted_set_confirmed(s,epoch,adopted))return false;
+    // Back to the kept set, as after their adoption: this stream has nothing to hand over.
+    s.completed.swap(s.ready);s.retained_bytes=s.handed_bytes;
+    s.next_take=s.total;s.resident=0;s.held=false;
+    return true;
+}
+#endif
 std::unique_ptr<NeighbourPiece> neighbour_maps_take(std::uint64_t epoch) noexcept {
     auto& s=stream();std::lock_guard<std::mutex> guard(s.lock);
     if(s.epoch!=epoch || s.in_upload || s.held)return nullptr;
+#ifdef _WIN64
+    if(s.clear_incomplete){s.drop_kept();s.clear_incomplete=false;}
+#endif
     // The next neighbour in layout order only; failed ones are skipped.
     for(auto slot=s.ready.find(s.next_take);slot!=s.ready.end();slot=s.ready.find(s.next_take)) {
         auto upload=std::move(slot->second);s.ready.erase(slot);++s.next_take;
@@ -1098,6 +1286,67 @@ std::unique_ptr<NeighbourPiece> neighbour_maps_take(std::uint64_t epoch) noexcep
     }
     return nullptr;
 }
+#ifdef _WIN64
+void neighbour_forget_atlases() noexcept {
+    auto& s=stream();std::lock_guard<std::mutex> guard(s.lock);s.atlases.clear();s.landscape_atlas.reset();
+}
+void neighbour_keep_landscape_atlas(std::uint64_t version,const std::shared_ptr<const TerrainFaceAtlas>& atlas) noexcept {
+    auto& s=stream();std::lock_guard<std::mutex> guard(s.lock);
+    if(version && version==s.active_version && s.collect && !s.clear_incomplete)s.landscape_atlas=atlas;
+}
+std::shared_ptr<const TerrainFaceAtlas> neighbour_landscape_atlas(std::uint64_t version) noexcept {
+    auto& s=stream();std::lock_guard<std::mutex> guard(s.lock);
+    if(s.collect && version && version==s.active_version && version==s.completed_version && !s.clear_incomplete)
+        return s.landscape_atlas;
+    return {};
+}
+void neighbour_keep_face_atlas(const std::shared_ptr<const TerrainFaceAtlas>& atlas) noexcept try {
+    if(!atlas || !atlas->source)return;
+    auto& s=stream();std::lock_guard<std::mutex> guard(s.lock);
+    if(!s.collect)return;
+    // A restarted stream may have handed the kept pieces over already.
+    for(const auto* batch:{&s.completed,&s.ready})for(const auto& slot:*batch)
+        if(slot.second && slot.second->face_grid==atlas->source){s.atlases[atlas->source.get()]=atlas;return;}
+} catch(...) {}
+std::shared_ptr<const TerrainFaceAtlas> neighbour_cached_face_atlas(const TerrainFaceGrid* grid) noexcept {
+    auto& s=stream();std::lock_guard<std::mutex> guard(s.lock);
+    const auto found=s.atlases.find(grid);return found==s.atlases.end()?nullptr:found->second;
+}
+bool neighbour_drop_cached_pieces() noexcept {
+    auto& s=stream();std::lock_guard<std::mutex> guard(s.lock);
+    s.collect=false;
+    if(s.completed.empty() && s.atlases.empty() && !s.landscape_atlas)return false;
+    s.drop_kept();return true;
+}
+void neighbour_remember_piece(std::unique_ptr<NeighbourPiece>& item) noexcept try {
+    auto& s=stream();std::lock_guard<std::mutex> guard(s.lock);
+    if(!s.collect || !item || !s.in_upload || !s.next_take || !s.active_version || item->epoch!=s.epoch)return;
+    const auto index=s.next_take-1;
+    if(s.completed_version!=s.active_version || s.completed.count(index))s.drop_kept();
+    s.completed_version=s.active_version;
+    // Only finished allocations are kept: one whose copy was never recorded
+    // still holds its upload memory, and ends the set (it stays incomplete).
+    std::uint64_t bytes=0;bool finished=true;
+    for(const auto& page:item->pages)finished=neighbour_upload_finished(page.d3d12,bytes)&&finished;
+    for(const auto& t:item->prebuilt_textures){finished=neighbour_upload_finished(t.d3d12,bytes)&&finished;bytes+=t.bytes;}
+    for(const auto& crown:item->impostors)for(const auto& part:crown.parts)
+        finished=neighbour_upload_finished(part.vertices12,bytes)&&neighbour_upload_finished(part.indices12,bytes)&&finished;
+    for(const auto& t:item->textures)bytes+=t.bytes.size();
+    if(!finished || s.retained_bytes+bytes>kKeptPieceBytes) {
+        char text[160];std::snprintf(text,sizeof(text),"set not kept: %s (%.1f MiB)",finished?"over the 1024 MiB limit":"an upload is unfinished",
+            double(s.retained_bytes+bytes)/(1024*1024));
+        s.drop_kept();s.collect=false;
+        bridge_append_probe_event("neighbour_reuse",text);
+        return;
+    }
+    s.completed.emplace(index,std::move(item));s.retained_bytes+=bytes;
+    if(s.completed.size()==s.total) {
+        char text[160];std::snprintf(text,sizeof(text),"cached %zu prepared pieces; geometry and texture payload %.1f MiB",
+            s.total,double(s.retained_bytes)/(1024*1024));
+        bridge_append_probe_event("neighbour_reuse",text);
+    }
+} catch(...) {}
+#endif
 void neighbour_maps_uploaded(std::uint64_t epoch) noexcept {
     auto& s=stream();
     {std::lock_guard<std::mutex> guard(s.lock);if(s.epoch==epoch && s.in_upload){s.in_upload=false;if(s.resident)--s.resident;}}

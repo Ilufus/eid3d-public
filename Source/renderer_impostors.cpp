@@ -521,6 +521,11 @@ HRESULT Renderer::bake_neighbour_impostors_d3d12(const NeighbourPiece& upload) n
         ~WaitForPipelines() { frame.set_wait_for_pipelines(false); }
     } wait_for_pipelines{*d3d12_};
     d3d12_->marker("impostor_bake");
+    // The adoption's remaining work is not the bake's.
+    struct BakeMarker {
+        D3D12Frame& frame;
+        ~BakeMarker() { frame.marker("map_piece_adopt"); }
+    } bake_marker{*d3d12_};
     d3d12_->set_targets(targets, 2, impostors_.bake_albedo12.get());
     d3d12_->clear_slots();
     d3d12_->set_sampler(0, sampler);

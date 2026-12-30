@@ -5,6 +5,7 @@
 #include "owned_world_frame.h"
 #include "critters.h"
 #include "hosted_plants.h"
+#include "parallel_work.h"
 
 #include <algorithm>
 #include <array>
@@ -246,15 +247,45 @@ bool bridge_ambient_world_source(AmbientWorldSource& output) noexcept {
 }
 
 namespace {
-// Ground contacts of one visible static object at its current pose: each
+// Ground contacts of one visible static object at its current, prepared pose
+// (prepare_owned_visual_pose; this only reads, so objects build in parallel): each
 // visible, non-crown part's posed triangles, with every vertex's height
 // above the base ground (ground_cover::contact_footprints). Vertices above
 // the highest decoded ground of every sector the part spans need no terrain
-// sample; their height above that is a sufficient lower bound.
+// sample; their height above that is a sufficient lower bound. Triangles
+// wholly above the highest ground near them (GroundContactTop) leave no
+// contact and are dropped before any sampling: nearly all of a tree.
+constexpr float kGroundContactTopCell = 4.f;
+// The highest ground vertex in reach of each cell. A point's height comes
+// from the terrain triangles of the 1 m cells around it, whose vertices are
+// moved up to half a metre: none is further than 2.5 m on an axis.
+struct GroundContactTop {
+    std::vector<float> value;
+    int width=0,height=0;
+    void build(const TerrainCpuAsset& terrain) {
+        width=int(terrain.sector_count_x*32/kGroundContactTopCell)+1;
+        height=int(terrain.sector_count_y*32/kGroundContactTopCell)+1;
+        value.assign(std::size_t(width)*height,0.f); // 0: the sampler's answer past the last vertex
+        const auto add=[&](float x,float y,float z){
+            if(!std::isfinite(x)||!std::isfinite(y)||!std::isfinite(z))return;
+            const int x0=std::max(0,int(std::floor((x-2.5f)/kGroundContactTopCell))),y0=std::max(0,int(std::floor((y-2.5f)/kGroundContactTopCell)));
+            const int x1=std::min(width-1,int(std::floor((x+2.5f)/kGroundContactTopCell))),y1=std::min(height-1,int(std::floor((y+2.5f)/kGroundContactTopCell)));
+            for(int cy=y0;cy<=y1;++cy)for(int cx=x0;cx<=x1;++cx){auto& top=value[std::size_t(cy)*width+cx];top=std::max(top,z);}
+        };
+        for(const auto& sector:terrain.sectors) {
+            for(const auto& v:sector.vertices)add(v.x,v.y,v.z);
+            if(sector.vertices.empty())for(const auto& v:sector.heights)add(v.x,v.y,v.z);
+        }
+    }
+    // Whether the ground can come within the contact band of this point.
+    bool reaches(const std::array<float,3>& v) const noexcept {
+        const int cx=int(std::floor(v[0]/kGroundContactTopCell)),cy=int(std::floor(v[1]/kGroundContactTopCell));
+        return cx>=0&&cy>=0&&cx<width&&cy<height&&v[2]<=value[std::size_t(cy)*width+cx]+ground_cover::kContactBand;
+    }
+};
 bool build_ground_contacts(const RetainedVisualSample& sample,const TerrainCpuAsset& terrain,
-    const std::vector<float>& sector_top,std::vector<std::array<float,4>>& output) {
+    const std::vector<float>& sector_top,const GroundContactTop& near_top,std::vector<std::array<float,4>>& output) {
     output.clear();
-    if(!prepare_owned_visual_pose(sample))return false;
     const auto& assembly=*sample.assembly;
     const auto& root=sample.prepared->gpu_pose.root_to_world;
     // The node pose the GPU derives (nativePoseCS) at this phase.
@@ -264,6 +295,7 @@ bool build_ground_contacts(const RetainedVisualSample& sample,const TerrainCpuAs
     const bool tree=ambient::tree_kind(assembly.skeleton->visual_reference.c_str())!=ambient::tree_none;
     const auto& shape=retained_visual_shape(sample);
     std::vector<std::array<float,3>> vertices;std::vector<std::uint32_t> triangles;
+    std::vector<std::uint8_t> state; // per vertex: 1 near the ground, 2 its height above ground taken
     std::vector<std::uint64_t> cells;std::vector<std::array<float,4>> rectangles;
     for(const auto& part:assembly.parts) {
         if(!part.geometry||part.skeleton_node>=nodes.size()||!retained_visual_part_visible(sample,part,false)||
@@ -313,13 +345,24 @@ bool build_ground_contacts(const RetainedVisualSample& sample,const TerrainCpuAs
         for(int sy=sy0;sy<=sy1;++sy)for(int sx=sx0;sx<=sx1;++sx)
             top=std::max(top,sector_top[std::size_t(sy)*terrain.sector_count_x+std::size_t(sx)]);
         if(!(lowest<=top+ground_cover::kContactBand))continue; // suspended, or off the map
-        for(auto& v:vertices) {
+        state.resize(vertices.size());
+        for(std::size_t c=0;c<vertices.size();++c)state[c]=near_top.reaches(vertices[c])?1:0;
+        triangles.clear();
+        for(std::size_t t=0;t+2<figure.indices.size();t+=3) {
+            const std::uint32_t corner[3]{figure.indices[t],figure.indices[t+1],figure.indices[t+2]};
+            if(corner[0]>=vertices.size()||corner[1]>=vertices.size()||corner[2]>=vertices.size()||
+               !((state[corner[0]]|state[corner[1]]|state[corner[2]])&1))continue;
+            triangles.insert(triangles.end(),corner,corner+3);
+        }
+        for(const auto index:triangles) {
+            if(state[index]&2)continue;
+            state[index]|=2;
+            auto& v=vertices[index];
             float ground=0;
             if(v[2]>top+ground_cover::kContactBand)v[2]-=top;
             else if(sample_terrain_height(terrain,v[0],v[1],TerrainHeightLayer::ground,ground))v[2]-=ground;
             else v[2]=INFINITY; // outside the decoded ground
         }
-        triangles.assign(figure.indices.begin(),figure.indices.end());
         ground_cover::contact_footprints(vertices,triangles,cells,rectangles);
         output.insert(output.end(),rectangles.begin(),rectangles.end());
     }
@@ -639,6 +682,7 @@ struct GroundContactStore {
     std::unordered_map<std::int64_t,std::vector<std::int32_t>> cells;
     std::vector<std::int32_t> unbounded; // no envelope: offered to every window
     std::vector<float> sector_top;
+    GroundContactTop near_top;
     std::uint64_t terrain_generation = 0, terrain_revision = 0, stamp = 0;
     std::uint64_t revision = 1; // any filing change
     std::vector<ground_cover::FootprintSplat> answer;
@@ -738,6 +782,7 @@ bool same_ground_contact_entry(const GroundContactStore::Entry& left,const Groun
 void bridge_release_ground_contacts() noexcept {
     g_ground_contacts.clear();
     std::vector<float>().swap(g_ground_contacts.sector_top);
+    g_ground_contacts.near_top=GroundContactTop{};
 }
 
 bool bridge_ground_cover_objects(float x,float y,float radius,
@@ -763,6 +808,7 @@ bool bridge_ground_cover_objects(float x,float y,float radius,
                 auto& value=store.sector_top[std::size_t(sector.map_y)*ground.sector_count_x+sector.map_x];
                 value=std::max(value,sector.bounds.maximum[2]);
             }
+        store.near_top.build(ground);
         store.terrain_generation=source.source_generation;store.terrain_revision=source.source_revision;
         GroundContactStore::Entry entry;
         for(const auto& sample:entities)
@@ -829,30 +875,47 @@ bool bridge_ground_cover_objects(float x,float y,float radius,
     const bool held=load_reveal_held();
     const auto start=frame_acct::now();
     const auto budget=static_cast<std::int64_t>(kGroundContactBudgetMs/frame_acct::ms_per_tick());
+    struct Build {
+        std::int32_t id; GroundContactStore::Entry* entry; const RetainedVisualSample* sample;
+        VisualPreparedResources::PoseKey key; bool ready;
+    };
+    std::vector<Build> builds;
     std::size_t done=0;
-    for(;done<pending.size();++done) {
+    while(done<pending.size()) {
         if(!held&&frame_acct::now()-start>=budget)break;
-        const auto id=pending[done].second;
-        auto& entry=store.entries.at(id);
-        const auto* sample=ground_contact_sample(entities,id);
-        // A sample of another incarnation is the journal's next change.
-        if(!sample||!same_lifecycle_identity(sample->lifecycle,entry.lifecycle)||
-           !same_visual_resource(sample->resource,entry.resource)||sample->prepared!=entry.prepared)continue;
-        auto& prepared=*entry.prepared;
-        auto key=owned_visual_pose_key(*sample);key.phase=0;
-        prepared.ground_contacts_valid=false;
-        // A failed build (deterministic for this placement) leaves no contacts
-        // and is retried when the journal reports the object changed.
-        const bool built=build_ground_contacts(*sample,ground,store.sector_top,prepared.ground_contacts);
-        if(built) {
-            prepared.ground_contacts_key=key;prepared.ground_contacts_valid=true;
-            prepared.ground_contacts_terrain_generation=source.source_generation;
-            prepared.ground_contacts_terrain_revision=source.source_revision;
-        } else prepared.ground_contacts.clear();
-        ground_contact_unfile(store,id,entry);
-        entry.built=true;entry.bounded=true;entry.box=ground_contact_box(prepared.ground_contacts);
-        ground_contact_file(store,id,entry);
-        emit(entry);
+        // Under the load hold every waiting object at once, else one by one.
+        const std::size_t last=held?pending.size():done+1;
+        builds.clear();
+        for(;done<last;++done) {
+            const auto id=pending[done].second;
+            auto& entry=store.entries.at(id);
+            const auto* sample=ground_contact_sample(entities,id);
+            // A sample of another incarnation is the journal's next change.
+            if(!sample||!same_lifecycle_identity(sample->lifecycle,entry.lifecycle)||
+               !same_visual_resource(sample->resource,entry.resource)||sample->prepared!=entry.prepared)continue;
+            auto key=owned_visual_pose_key(*sample);key.phase=0;
+            entry.prepared->ground_contacts_valid=false;
+            builds.push_back({id,&entry,sample,key,prepare_owned_visual_pose(*sample)});
+        }
+        run_parallel(static_cast<unsigned>(builds.size()),parallel_threads(),[&](unsigned at) {
+            auto& build=builds[at];
+            build.ready=build.ready&&build_ground_contacts(*build.sample,ground,store.sector_top,store.near_top,
+                build.entry->prepared->ground_contacts);
+        });
+        for(auto& build:builds) {
+            auto& entry=*build.entry;auto& prepared=*entry.prepared;
+            // A failed build (deterministic for this placement) leaves no contacts
+            // and is retried when the journal reports the object changed.
+            if(build.ready) {
+                prepared.ground_contacts_key=build.key;prepared.ground_contacts_valid=true;
+                prepared.ground_contacts_terrain_generation=source.source_generation;
+                prepared.ground_contacts_terrain_revision=source.source_revision;
+            } else prepared.ground_contacts.clear();
+            ground_contact_unfile(store,build.id,entry);
+            entry.built=true;entry.bounded=true;entry.box=ground_contact_box(prepared.ground_contacts);
+            ground_contact_file(store,build.id,entry);
+            emit(entry);
+        }
     }
     // Keep the answer only when nothing in the window still waits for a build.
     store.answer=output;store.answer_cells=range;

@@ -4599,6 +4599,24 @@ std::shared_ptr<const FurProfile> fur_assembly_profile(const RetainedVisualSampl
     bridge_append_probe_event("fur_profile", text);
     // Logged for every unit whose model is listed or has hair, kept only when it grows something.
     if (!profile->fur && !profile->hair && !profile->armour) return nullptr;
+    if (profile->fur || profile->armour) {
+        std::vector<VisualNodeSample> nodes;
+        VisualClipSelection neutral{}; neutral.neutral = true;
+        VisualPoseState root;
+        root.tilted_facing = root.root_rotation_valid = true; root.root_rotation = {1, 0, 0, 0};
+        bool posed = sample_visual_skeleton(*assembly.skeleton, neutral, assembly.shape, assembly.center_shift, 0, nodes, false);
+        profile->rest.resize(profile->nodes.size());
+        for (std::size_t i = 0; posed && i < profile->nodes.size(); ++i) {
+            if (!(profile->nodes[i].length > 0) && i != profile->head_node && i != profile->tail_node) continue;
+            std::array<float, 16> local{};
+            posed = i < nodes.size() && visual_node_world_matrix(root, nodes[i], assembly.scale, local);
+            std::copy_n(local.begin(), 12, profile->rest[i].begin());
+        }
+        if (!posed) {
+            bridge_append_probe_event("fur_rest_pose_missing", (profile->model + ": no fur or hair").c_str());
+            return nullptr;
+        }
+    }
     profile->radius = radius;
     prepared.fur_profile = std::move(profile);
     return prepared.fur_profile;

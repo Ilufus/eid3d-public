@@ -5939,8 +5939,9 @@ void Renderer::frame_generation_off(int mode,const char* reason) noexcept{
 }
 
 // FSR frame generation (mode 2): FidelityFX's prepare for this frame on the
-// frame's list (the upscaler's render-size depth and motion, current to
-// previous in render pixels: scale 1; the same camera block as DLSS-G).
+// frame's list (the world depth copied when the upscaler ran (fg_depth) and
+// its motion, current to previous in render pixels: scale 1; the same camera
+// block as DLSS-G).
 // The proxy swap chain interpolates inside Present from the back buffer and
 // the HUD-less image (set_fsr_hudless). False: no generation this present.
 bool Renderer::prepare_fsr_frame_generation_d3d12() noexcept{
@@ -5967,7 +5968,7 @@ bool Renderer::prepare_fsr_frame_generation_d3d12() noexcept{
  std::memcpy(p.right,e.right,sizeof(p.right));std::memcpy(p.forward,e.forward,sizeof(p.forward));
  transition_profile_pass("fg_fsr_prepare");
  d3d12_->clear_slots();
- const D3D12Frame::ExternalUse uses[2]={{world_d3d12_.get(),true,false},{upscale12_.motion.get(),false,false}};
+ const D3D12Frame::ExternalUse uses[2]={{upscale12_.fg_depth.get(),false,false},{upscale12_.motion.get(),false,false}};
  const bool first=!fg_previous_generated_&&!fg_stats_tick_;
  const HRESULT hr=d3d12_->record_external("fsr-fg prepare",uses,2,[&](ID3D12GraphicsCommandList* list,ID3D12Resource* const* resources){
   return d3d12_->fsr_prepare(list,resources[0],resources[1],p);
@@ -8416,7 +8417,10 @@ void Renderer::apply_upscaler_mode_d3d12(){
  rt_emissive_enabled_=(rt_direct_enabled_||rt_indirect_enabled_)&&configured_boolean(debug_overlay_.config(),"rt_emissive",true);
  // The global map screen: the output size without a temporal upscaler (the targets follow at the next bind).
  if(update_upscaler_suspension(dlss>=0||fsr>=0))set_world_size();
- if(percent==render_scale_percent_&&dlss==dlss_mode_&&fsr==fsr_mode_&&rr==rr_enabled_)return;
+ const ClientSize chosen=applied_world_size();
+ const bool resized=chosen.width!=explicit_world_size_.width||chosen.height!=explicit_world_size_.height;
+ if(!resized&&percent==render_scale_percent_&&dlss==dlss_mode_&&fsr==fsr_mode_&&rr==rr_enabled_)return;
+ if(resized){dlss_reset_=true;dlss_previous_valid_=false;}
  render_scale_percent_=percent;
  const bool mode_changed=dlss!=dlss_mode_||fsr!=fsr_mode_;
  const int old_dlss=dlss_mode_;
@@ -8554,8 +8558,8 @@ void Renderer::camera_motion_d3d12(const float clip_to_world[16],const float pre
 // Frame generation's depth: an R32_FLOAT copy of the world depth, taken
 // with the upscaler's motion while the world depth is still this frame's.
 // The interface pass's depth clear reaches the world depth before the
-// present (renderer_frame.cpp clear), so DLSS-FG must not read the world
-// depth itself at its evaluate. False: no copy (no generated frame).
+// present (renderer_frame.cpp clear), so neither DLSS-FG nor FSR-FG may
+// read the world depth itself at present. False: no copy (no generated frame).
 bool Renderer::copy_frame_generation_depth_d3d12() noexcept{
  auto& post=post12_;auto& up=upscale12_;
  if(post.programs.empty())SceneComposite::shader_programs(post.programs);
@@ -8657,7 +8661,7 @@ bool Renderer::render_dlss_d3d12(){
  evaluate.jitter_x=jitter_sign*dlss_jitter_[0];evaluate.jitter_y=jitter_sign*dlss_jitter_[1];
  evaluate.mv_scale_x=evaluate.mv_scale_y=1.f;
  evaluate.render_w=width_;evaluate.render_h=height_;evaluate.out_w=output_width_;evaluate.out_h=output_height_;
- evaluate.mode=dlss_mode_;evaluate.sharpness=0.f;evaluate.reset=frame.reset;evaluate.hdr=false;evaluate.depth_inverted=false;
+ evaluate.mode=dlss_feature_mode_;evaluate.sharpness=0.f;evaluate.reset=frame.reset;evaluate.hdr=false;evaluate.depth_inverted=false;
  // The bias-current-colour mask: reactivePS compares the world colour as the
  // transparent effects started (capture_opaque_world_d3d12) with the finished one.
  evaluate.bias_mask=false;

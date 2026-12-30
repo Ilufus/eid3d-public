@@ -11,7 +11,7 @@
 // (edge quads that grow only where the surface turns away from the camera),
 // so the outline breaks.
 // Mode 2: a shell undercoat plus strands. A compute pass counts each furry
-// triangle's strands (density from area, raised at grazing angles) into a
+// triangle's strands (density from area) into a
 // compact list; the strands are camera-facing tapered ribbons combed
 // head-to-tail and down, clumped into tufts, Kajiya-Kay lit, with pixel-
 // coverage alpha. A unit's hair part grows thin strands on its own mesh,
@@ -60,7 +60,7 @@ cbuffer FurDraw:register(b12){
  float4 furEmissive;                 // the record's material emissive: the game's highlight (visual_highlight.h)
  uint4 furStrandClasses[2];          // fur armour: the material classes that grow strands, one bit per class index
  uint furDepthHull;                  // 1: the hair depth hull (shell VS, kind 1, no colour)
- uint furCullMode;uint furReserved;uint furOrderBase; // the record's D3DCULL (1 none, 2 CW, 3 CCW); unused; the order table in furNodes
+ uint furCullMode;uint furRestOffset;uint furOrderBase; // the record's D3DCULL (1 none, 2 CW, 3 CCW); the rest pose rows in furNodes (0 none: hair only); the order table there
  uint4 furClassCoat[16];             // creature coats: each material class's coat factor, one byte per class (0 bare: horn, bone, eye; 32 = 1x)
 };
 // Per skeleton node: x length, y role, z hair border list start (-1 none);
@@ -88,11 +88,26 @@ float furHash(uint x){x^=x>>16;x*=0x7feb352du;x^=x>>15;x*=0x846ca68bu;x^=x>>16;r
 float furHash2(float2 p){return frac(sin(dot(p,float2(127.1,311.7)))*43758.5453);}
 float furSeconds(){return nativeTerrainClock.y*.0556;} // world segments: stops and scales with the game clock
 float3 furNodePosition(uint node){NativePoseNode n=nativePoseNodes[node];return float3(n.row0.w,n.row1.w,n.row2.w);}
-// Tail-to-head axis of the creature (zero without both nodes).
-float3 furForward(){
- if(furHeadNode==0xffffffffu||furTailNode==0xffffffffu)return float3(0,0,0);
- float3 d=furNodePosition(furPoseBase+furHeadNode)-furNodePosition(furPoseBase+furTailNode);
- return dot(d,d)>1e-10?normalize(d):float3(0,0,0);
+// The coat's shape is the creature's own: where fur points, how long it is and
+// how it tufts are worked out once, in the rest pose, and every node carries
+// its part's fur with it. A direction taken from the live head and tail nodes
+// or the world's down re-combed the whole coat as the tail swung.
+struct FurFrame{float3x3 turn;float3 live;float3 rest;float scale;float3 head;float3 tail;float3 forward;}; // turn: rest directions to the world
+float4 furRestRow(uint node,uint row){return furNodes[furRestOffset+node*3+row];}
+float3 furRestPosition(uint node){return float3(furRestRow(node,0).w,furRestRow(node,1).w,furRestRow(node,2).w);}
+FurFrame furNodeFrame(uint node){
+ FurFrame f;f.turn=float3x3(1,0,0,0,1,0,0,0,1);f.live=f.rest=f.head=f.tail=f.forward=0;f.scale=1;
+ if(furRestOffset==0||node>=furNodeCount)return f;
+ NativePoseNode m=nativePoseNodes[furPoseBase+node];
+ float4 a=furRestRow(node,0),b=furRestRow(node,1),c=furRestRow(node,2);
+ float liveScale=max(length(float3(m.row0.x,m.row1.x,m.row2.x)),1e-6),restScale=max(length(float3(a.x,b.x,c.x)),1e-6);
+ f.turn=mul(float3x3(m.row0.xyz,m.row1.xyz,m.row2.xyz),transpose(float3x3(a.xyz,b.xyz,c.xyz)))/(liveScale*restScale);
+ f.live=float3(m.row0.w,m.row1.w,m.row2.w);f.rest=float3(a.w,b.w,c.w);f.scale=restScale/liveScale;
+ if(furHeadNode!=0xffffffffu&&furTailNode!=0xffffffffu){
+  f.head=furRestPosition(furHeadNode);f.tail=furRestPosition(furTailNode);
+  float3 d=f.head-f.tail;f.forward=dot(d,d)>1e-10?normalize(d):float3(0,0,0); // tail to head
+ }
+ return f;
 }
 bool furWorldCurrent(NativeInstance instance){
  NativeWorldState s=nativeWorldStates[furWorldState];
@@ -141,13 +156,21 @@ float furRegion(float3 n,float role,float3 forward){
  if(abs(role-2)<.5&&dot(forward,forward)>0)k*=1-smoothstep(0,.5,dot(n,forward));
  return k;
 }
-FurCorner furLoadCorner(uint tri,uint corner,float3 forward){
+// The frame of a triangle's node (a triangle belongs to one part).
+FurFrame furTriangleFrame(uint tri){
+ uint index=nativeGeometry.Load(furIndexOffset+tri*12);
+ return furNodeFrame(furNodeBase+nativeWorldVertices[furPreparedBase+index].partNode);
+}
+// A world point and direction in the rest pose (the trail sink is the draw's, not the pose's).
+float3 furRestPoint(FurFrame f,float3 p){return f.rest+mul(p-float3(0,0,furTrailSink)-f.live,f.turn)*f.scale;}
+float3 furRestDirection(FurFrame f,float3 d){return mul(d,f.turn);}
+FurCorner furLoadCorner(uint tri,uint corner,FurFrame frame){
  uint index=nativeGeometry.Load(furIndexOffset+tri*12+corner*4);
  NativeWorldVertex w=nativeWorldVertices[furPreparedBase+index];
  FurCorner c;c.p=w.p.xyz+float3(0,0,furTrailSink);c.n=dot(w.normal.xyz,w.normal.xyz)>1e-12?normalize(w.normal.xyz):float3(0,0,1);c.uv=w.uv;
  uint node=furNodeBase+w.partNode;c.index=index;c.node=node;
  float4 f=0;if(node<furNodeCount)f=furNodes[furNodeOffset+node];
- c.role=f.y;c.len=f.x*furLengthScale*furRegion(c.n,f.y,forward);
+ c.role=f.y;c.len=f.x*furLengthScale*furRegion(furRestDirection(frame,c.n),f.y,frame.forward);
  // DLSS: where the vertex was last frame (the previous frame's copy of the
  // world vertices, same slot, same source vertex and part; nativeMotionVS).
  c.dp=0;
@@ -166,13 +189,30 @@ void furMotionClips(float3 p,float3 dp,out float4 objectClip,out float4 cameraCl
  objectClip=0;cameraClip=0;
  [branch]if(furMotion!=0){cameraClip=mul(nativeMotionPreviousClip,float4(p,1));objectClip=mul(nativeMotionPreviousClip,float4(p+dp,1));}
 }
+// Last frame's place of a coat point p grown from corner c, less p: its
+// triangle's own turn since then carries the point's offset from the corner.
+// With the corner's movement alone the tips of a turning part (a swinging
+// tail) reprojected beside themselves and the upscaler wore them away.
+float3 furTipMotion(FurCorner c0,FurCorner c1,FurCorner c2,FurCorner c,float3 p){
+ [branch]if(furMotion==0)return 0;
+ float3 e1=c1.p-c0.p,e2=c2.p-c0.p,n=cross(e1,e2);
+ float3 f1=e1+c1.dp-c0.dp,f2=e2+c2.dp-c0.dp,m=cross(f1,f2);
+ if(min(dot(n,n),dot(m,m))<=1e-20)return c.dp;
+ float3 t=normalize(e1),s=normalize(f1);n=normalize(n);m=normalize(m);
+ float3 o=p-c.p;
+ return c.dp+dot(o,t)*s+dot(o,cross(n,t))*cross(m,s)+dot(o,n)*m-o;
+}
 // Colour plus the object motion and the depth it was written at (the motion
 // PS variants; nativeMotionPS's rule). keep 0 leaves both targets as they
 // were (blend by the output alpha). Strands write depth -1: they write no
 // world depth, so the camera pass takes their motion wherever it is kept.
-struct FurPixel{float4 color:SV_Target0;float4 motion:SV_Target1;float4 depth:SV_Target2;};
+// ambient (slot 3, blended as the colour): the light ambient occlusion may
+// take from the pixel. Fur left there what lies behind it, and occlusion took
+// the grass's or the skin's light from the fur: dark purple and blue edges.
+static float3 furAmbient=0;
+struct FurPixel{float4 color:SV_Target0;float4 motion:SV_Target1;float4 depth:SV_Target2;float4 ambient:SV_Target3;};
 FurPixel furMotionPixel(float4 color,float4 p,float4 objectClip,float4 cameraClip,float depth,float keep){
- FurPixel o=(FurPixel)0;o.color=color;
+ FurPixel o=(FurPixel)0;o.color=color;o.ambient=float4(furAmbient,color.a);
  float2 size=nativeMotionJitter.zw;
  float2 pixel=p.xy-nativeMotionJitter.xy;
  float2 objectPixel=float2(objectClip.x/max(objectClip.w,1e-6)*.5+.5,.5-objectClip.y/max(objectClip.w,1e-6)*.5)*size;
@@ -186,29 +226,28 @@ FurPixel furMotionPixel(float4 color,float4 p,float4 objectClip,float4 cameraCli
 // atmosphere, then the stock fog factor with the depth fog to the border fog
 // colour (cave fog light), then the draw-distance fade (nativePS's order).
 float3 furFog(float3 c,float4 p,float3 wp){
- [branch]if(furDebug!=0)return float3(0,1,0);   // F10 fur_debug 4: every fur fragment green
+ [branch]if(furDebug!=0){furAmbient=0;return float3(0,1,0);}   // F10 fur_debug 4: every fur fragment green
  [branch]if(furFogEnable==0)return c;
  float3 caveFog=nativeCaveFogLight(wp)+nativeCaveExitGlow(wp);
- float f=nativeFogFactor(furFogColor.w,p);
+ float f=nativeFogFactor(furFogColor.w,p);furAmbient*=f;
  nativeAtmosphereCoreAt(c,p,saturate(furFogColor.rgb+caveFog),wp);
  c=lerp(saturate(borderFogColorAt(wp,furFogColor.rgb)+caveFog),c,f);
  nativeDrawFadeToAt(c,wp,furFogColor.rgb);
  return c;
 }
-// Coat direction on the surface: toward the tail and down the flanks.
+)" R"(
+// Coat direction on the surface: toward the tail and down the flanks (rest pose).
 float3 furComb(float3 n,float3 forward){
  float3 c=-forward*.7+float3(0,0,-.6);
  c-=n*dot(c,n);
  return dot(c,c)>1e-8?normalize(c):float3(0,0,0);
 }
 // The growth direction: the surface normal blended with the direction away
-// from the creature's tail-to-head axis. That field is continuous in world
-// space, so fur on two touching parts leans the same way and covers the join
-// instead of following each part's own surface frame.
-float3 furGrowth(float3 p,float3 n){
- if(furHeadNode==0xffffffffu||furTailNode==0xffffffffu)return n;
- float3 head=furNodePosition(furPoseBase+furHeadNode),tail=furNodePosition(furPoseBase+furTailNode);
- float3 axis=head-tail;float span=length(axis);
+// from the creature's tail-to-head axis. That field is continuous over the
+// rest pose, so fur on two touching parts leans the same way and covers the
+// join instead of following each part's own surface frame.
+float3 furGrowth(float3 p,float3 n,FurFrame f){
+ float3 tail=f.tail,axis=f.head-tail;float span=length(axis);
  if(span<1e-5)return n;axis/=span;
  float3 radial=p-(tail+axis*clamp(dot(p-tail,axis),0,span));
  if(dot(radial,radial)<1e-10)return n;
@@ -260,7 +299,10 @@ float3 furLight(float3 albedo,float3 wp,float3 n,float facing,float2 pixel,float
  local+=nativeCaveBounce(wp,n);
  // The record's emissive as calculateWorldLighting adds it: highlighted
  // units glow through their fur and hair like their mesh.
- return albedo*saturate(max(nativeWorldAmbient.rgb,nativeWorldSunDiffuse.rgb*facing*visibility)+local+furEmissive.rgb);
+ float3 sunLight=nativeWorldSunDiffuse.rgb*facing*visibility;
+ float3 light=saturate(max(nativeWorldAmbient.rgb,sunLight)+local+furEmissive.rgb);
+ furAmbient=albedo*max(light-saturate(sunLight+local+furEmissive.rgb),0);
+ return albedo*light;
 }
 float3 furSun(){return dot(nativeWorldSunDirection.xyz,nativeWorldSunDirection.xyz)>1e-12?normalize(nativeWorldSunDirection.xyz):float3(0,0,1);}
 // Root dark, tips a little light: the coat's own colour stays (stripes kept).
@@ -279,8 +321,8 @@ float furPixelsOf(row_major float4x4 clip,bool hair){
   float4x4 m=nativeNodeMatrix(furPoseBase+furHeadNode);
   centre=mul(m,float4(furHeadSphere.xyz,1)).xyz;radius=furHeadRadius();
  }else{
-  centre=furHeadNode!=0xffffffffu&&furTailNode!=0xffffffffu?
-   (furNodePosition(furPoseBase+furHeadNode)+furNodePosition(furPoseBase+furTailNode))*.5:furNodePosition(furPoseBase);
+  // The root node: between head and tail, a swinging tail moved it.
+  centre=furNodePosition(furPoseBase);
   radius=furBodyRadius;
  }
  float4 c=mul(clip,float4(centre,1));
@@ -370,8 +412,8 @@ FurShellOut furShellVS(uint vid:SV_VertexID,uint shell:SV_InstanceID){
  NativeInstance instance=loadNativeInstance(furInstance);
  if(tri>=furTriangles||!furWorldCurrent(instance))return o;
  furTrailSink=furVertexTrailSink(instance);
- float3 forward=furForward();
- FurCorner c0=furLoadCorner(tri,0,forward),c1=furLoadCorner(tri,1,forward),c2=furLoadCorner(tri,2,forward);
+ FurFrame frame=furTriangleFrame(tri);
+ FurCorner c0=furLoadCorner(tri,0,frame),c1=furLoadCorner(tri,1,frame),c2=furLoadCorner(tri,2,frame);
  if(max(c0.len,max(c1.len,c2.len))<=0)return o;   // the whole triangle grows nothing
  if(c0.role>5.5)return o;                          // fur armour grows strands only
  if(!furCoatTriangle(c0,c1,c2))return o;           // no coat on horn
@@ -408,11 +450,12 @@ FurShellOut furShellVS(uint vid:SV_VertexID,uint shell:SV_InstanceID){
  uint shells=furPixels(instance.objectToClip)<furLodMin*.5?0u:(uint)ceil(furShells*lerp(.3,1,lod));
  if(shell>=shells)return o;
  float h=(shell+1.0)/shells;
- float3 bend=furComb(c.n,forward)*.55+furWind(c.p)*.5;
- float3 p=c.p+furGrowth(c.p,c.n)*c.len*h*.85+bend*c.len*h*h;
+ float3 restP=furRestPoint(frame,c.p),restN=furRestDirection(frame,c.n);
+ float3 bend=mul(frame.turn,furComb(restN,frame.forward))*.55+furWind(restP)*.15;
+ float3 p=c.p+mul(frame.turn,furGrowth(restP,restN,frame))*c.len*h*.85+bend*c.len*h*h;
  o.p=mul(instance.objectToClip,float4(p,1));
  o.uv=c.uv;o.reference=instance.nativePadding.xy;o.wp=p;o.root=c.p;o.n=c.n;o.h=h;o.len=c.len;
- furMotionClips(p,c.dp,o.objectClip,o.cameraClip);
+ furMotionClips(p,furTipMotion(c0,c1,c2,c,p),o.objectClip,o.cameraClip);
  return o;
 }
 float4 furShellColor(FurShellOut i){
@@ -443,8 +486,10 @@ float4 furShellColor(FurShellOut i){
 
 )" R"(
 // -------------------------------------------------------------------- fins
-// Each triangle edge extrudes a fur quad that grows only where the triangle
-// is seen edge-on, so hair stands out along the silhouette.
+// Each triangle edge extrudes a fur quad as high as the shells, which fills
+// the coat's outline between them. Rejected: fins growing from nothing to 1.5
+// times the coat where the triangle turned edge-on: on a swinging tail long
+// spikes burst out of the outline and went back (user, 2026-12-30).
 struct FurFinOut{float4 p:SV_Position;float2 uv:TEXCOORD0;nointerpolation uint2 reference:TEXCOORD1;float3 wp:TEXCOORD2;
  float3 n:TEXCOORD3;float h:TEXCOORD4;float stripe:TEXCOORD5;
  float4 objectClip:TEXCOORD6;float4 cameraClip:TEXCOORD7;float3 root:TEXCOORD8;};
@@ -453,26 +498,27 @@ FurFinOut furFinVS(uint vid:SV_VertexID,uint tri:SV_InstanceID){
  NativeInstance instance=loadNativeInstance(furInstance);
  if(tri>=furTriangles||!furWorldCurrent(instance))return o;
  furTrailSink=furVertexTrailSink(instance);
- float3 forward=furForward();
- FurCorner c0=furLoadCorner(tri,0,forward),c1=furLoadCorner(tri,1,forward),c2=furLoadCorner(tri,2,forward);
+ FurFrame frame=furTriangleFrame(tri);
+ FurCorner c0=furLoadCorner(tri,0,frame),c1=furLoadCorner(tri,1,frame),c2=furLoadCorner(tri,2,frame);
  if(max(c0.len,max(c1.len,c2.len))<=0||c0.role>5.5)return o;   // fur armour: strands only
  if(!furCoatTriangle(c0,c1,c2))return o;   // no coat on horn
- float3 navg=normalize(c0.n+c1.n+c2.n);
- float3 view=liquidViewDirection(instance.objectToClip,(c0.p+c1.p+c2.p)/3);
- float grow=smoothstep(.35,.85,1-abs(dot(navg,view)))*smoothstep(.5,1,furPixels(instance.objectToClip)/max(furLodMin,1));
+ float grow=smoothstep(.5,1,furPixels(instance.objectToClip)/max(furLodMin,1));   // with distance only
  if(grow<=0)return o;
  uint edge=vid/6,k=vid%6;
  FurCorner a=c2,b=c0;
  if(edge==0){a=c0;b=c1;}else if(edge==1){a=c1;b=c2;}
  bool atB=(k==1||k==4||k==5),top=(k==2||k==3||k==5);
  FurCorner c=a;if(atB)c=b;
- float len=c.len*grow*1.5;
+ float len=c.len*grow;
  float3 p=c.p;
- if(top)p+=furGrowth(c.p,c.n)*len*.8+furComb(c.n,forward)*len*.5+furWind(c.p)*len*.5;
+ if(top){
+  float3 restP=furRestPoint(frame,c.p),restN=furRestDirection(frame,c.n);
+  p+=mul(frame.turn,furGrowth(restP,restN,frame)*.8+furComb(restN,frame.forward)*.5)*len+furWind(restP)*len*.15;
+ }
  float spacing=max(max(a.len,b.len)*.18,1e-4);
  o.p=mul(instance.objectToClip,float4(p,1));
  o.uv=c.uv;o.reference=instance.nativePadding.xy;o.wp=p;o.root=c.p;o.n=c.n;o.h=top?1:0;
- furMotionClips(p,c.dp,o.objectClip,o.cameraClip);
+ furMotionClips(p,furTipMotion(c0,c1,c2,c,p),o.objectClip,o.cameraClip);
  o.stripe=(atB?length(b.p-a.p):0)/spacing+furHash(tri*3u+edge)*17;
  return o;
 }
@@ -544,8 +590,8 @@ groupshared uint furScan[256];
 uint furStrandCount(uint tri,NativeInstance instance,out float back){
  back=0;
  if(!furWorldCurrent(instance))return 0;
- float3 forward=furForward();
- FurCorner c0=furLoadCorner(tri,0,forward),c1=furLoadCorner(tri,1,forward),c2=furLoadCorner(tri,2,forward);
+ FurFrame frame=furTriangleFrame(tri);
+ FurCorner c0=furLoadCorner(tri,0,frame),c1=furLoadCorner(tri,1,frame),c2=furLoadCorner(tri,2,frame);
  float area=.5*length(cross(c1.p-c0.p,c2.p-c0.p));
  // A triangle whose strands cannot reach the view grows none: its sphere
  // (centre, farthest corner) grown by its longest strand, against the
@@ -595,10 +641,10 @@ uint furStrandCount(uint tri,NativeInstance instance,out float back){
   if(max(c0.len,max(c1.len,c2.len))<=0||abs(c0.role-5)<.5)return 0;
   if(c0.role>5.5&&!furStrandTriangle(c0.uv,c1.uv,c2.uv))return 0;   // fur armour: triangles wholly on fur (furStrandVS)
   if(!furCoatTriangle(c0,c1,c2))return 0;   // creature coats: none on horn
-  float3 navg=normalize(c0.n+c1.n+c2.n);
-  float3 view=liquidViewDirection(instance.objectToClip,(c0.p+c1.p+c2.p)/3);
-  float grazing=smoothstep(.35,.85,1-abs(dot(navg,view)));
-  wanted=area*furDensity*lerp(.5,2,grazing);
+  // The same count from every side: raised at grazing angles, strands came
+  // and went as an animated part turned to the camera (creatures take shells;
+  // these are fur armour's).
+  wanted=area*furDensity*1.1;
  }
  float px=furPixels(instance.objectToClip);float lod=saturate((px-furLodMin)/max(furLodFull-furLodMin,1));
  wanted*=furStrandFactor(lod)*furThin(furKind==1?furWidth*furHeadRadius():furWidth*c0.len,px);
@@ -667,8 +713,8 @@ FurStrandOut furStrandVS(uint vid:SV_VertexID,uint iid:SV_InstanceID){
  NativeInstance instance=loadNativeInstance(furInstance);
  row_major float4x4 clip=instance.objectToClip;
  furTrailSink=furVertexTrailSink(instance);
- float3 forward=furForward();
- FurCorner c0=furLoadCorner(tri,0,forward),c1=furLoadCorner(tri,1,forward),c2=furLoadCorner(tri,2,forward);
+ FurFrame frame=furTriangleFrame(tri);
+ FurCorner c0=furLoadCorner(tri,0,frame),c1=furLoadCorner(tri,1,frame),c2=furLoadCorner(tri,2,frame);
  // A face turning away fades its strands out (v4): how far, from the
  // count pass (its slot's .z; furStrandCount).
  float setWeight=FUR_STRAND_HAIR?1-asfloat(slot.z):1;
@@ -819,14 +865,15 @@ FurStrandOut furStrandVS(uint vid:SV_VertexID,uint iid:SV_InstanceID){
  // strand leans up to its length past its root, so roots on a triangle that
  // reaches bare art (fangs, muzzle, a loincloth's edge) laid strands over it.
  if(c0.role>5.5&&(!furStrandTexel(uv)||!furStrandTriangle(c0.uv,c1.uv,c2.uv)))return o;
- // Longer where the coat is seen edge-on: the outline is what reads as fur.
- float3 viewRoot=liquidViewDirection(clip,root);
- float grazing=smoothstep(.4,.9,1-abs(dot(n,viewRoot)));
- float len=rootLength*(.75+.5*furHash(seed+4u))*lerp(1,1.5,grazing);
+ // One length from every side: longer where seen edge-on, strands grew and
+ // shrank as their part turned.
+ float len=rootLength*(.75+.5*furHash(seed+4u))*1.2;
  // Tufts: strands of one triangle region pull their tips toward a shared point.
  uint clump=tri*131u+strand/5u;
- float3 pull=float3(furHash(clump*3u+11u),furHash(clump*3u+12u),furHash(clump*3u+13u))-.5;pull-=n*dot(pull,n);
- float3 comb=furComb(n,forward);float3 wind=furWind(root);float3 grow=furGrowth(root,n);
+ float3 pull=float3(furHash(clump*3u+11u),furHash(clump*3u+12u),furHash(clump*3u+13u))-.5;
+ float3 restP=furRestPoint(frame,root),restN=furRestDirection(frame,n);
+ pull=mul(frame.turn,pull-restN*dot(pull,restN));
+ float3 comb=mul(frame.turn,furComb(restN,frame.forward)),wind=furWind(restP),grow=mul(frame.turn,furGrowth(restP,restN,frame));
  float3 p=root+len*(grow*t*.8+comb*.6*t*t+pull*.6*t*t)+wind*len*.4*t*t;
  float3 dir=grow*.8+(comb*1.2+pull*1.2+wind*.8)*t;
  o.uv=uv;o.reference=furTextureRef;o.tint=.9+.2*furHash(seed+5u);
@@ -903,10 +950,11 @@ float4 furStrandColor(FurStrandOut i){
 )" R"(
 // ---------------------------------------------------- DLSS motion variants
 // The same colour plus the object motion targets (D3D11 with DLSS only).
-float4 furShellPS(FurShellOut i):SV_Target0{float4 c=furShellColor(i);if(c.a<0)discard;return c;}
-float4 furFinPS(FurFinOut i):SV_Target0{float4 c=furFinColor(i);if(c.a<0)discard;return c;}
-float4 furStrandPS(FurStrandOut i):SV_Target0{
- return furStrandColor(i);}
+struct FurPlainPixel{float4 color:SV_Target0;float4 ambient:SV_Target3;};
+FurPlainPixel furPlainPixel(float4 c){FurPlainPixel o;o.color=c;o.ambient=float4(furAmbient,c.a);return o;}
+FurPlainPixel furShellPS(FurShellOut i){float4 c=furShellColor(i);if(c.a<0)discard;return furPlainPixel(c);}
+FurPlainPixel furFinPS(FurFinOut i){float4 c=furFinColor(i);if(c.a<0)discard;return furPlainPixel(c);}
+FurPlainPixel furStrandPS(FurStrandOut i){return furPlainPixel(furStrandColor(i));}
 FurPixel furShellMotionPS(FurShellOut i){float4 c=furShellColor(i);if(c.a<0)discard;return furMotionPixel(c,i.p,i.objectClip,i.cameraClip,i.p.z,1);}
 FurPixel furFinMotionPS(FurFinOut i){float4 c=furFinColor(i);if(c.a<0)discard;return furMotionPixel(c,i.p,i.objectClip,i.cameraClip,i.p.z,1);}
 // A strand's motion where it covers at least half the pixel.
@@ -931,6 +979,36 @@ FurGuides furHullGuidePS(FurShellOut i){
  g.specular=float4(.04,.04,.04,0);
  return g;
 }
+// The coats' and fur armour's guides by the same rule (user, 2026-12-30: a
+// purple-dark edge around fur, the light divided by the albedo of the grass
+// or wall behind it). Shells and fins write them with their colour; both
+// alphas 0, as the fur lights itself. Fur armour writes them from its
+// strands: a hull over the body mesh would take the metal's and leather's.
+void furGuides(float3 wp,float3 n,float3 albedo,out float4 normal,out float4 diffuse,out float4 specular){
+ n=dot(n,n)>1e-8?normalize(n):float3(0,0,1);
+ if(dot(n,fogEye.xyz-wp)<0)n=-n;
+ normal=float4(n,.7);diffuse=float4(saturate(albedo),0);specular=float4(.04,.04,.04,0);
+}
+struct FurGuidePixel{FurPixel pixel;FurGuides guides;};
+FurGuidePixel furShellGuidePS(FurShellOut i){
+ float4 c=furShellColor(i);if(c.a<0)discard;
+ FurGuidePixel o;o.pixel=furMotionPixel(c,i.p,i.objectClip,i.cameraClip,i.p.z,1);
+ furGuides(i.wp,i.n,furShade(furTexel(i.reference,i.uv).rgb,i.h),o.guides.normal,o.guides.diffuse,o.guides.specular);
+ return o;
+}
+FurGuidePixel furFinGuidePS(FurFinOut i){
+ float4 c=furFinColor(i);if(c.a<0)discard;
+ FurGuidePixel o;o.pixel=furMotionPixel(c,i.p,i.objectClip,i.cameraClip,i.p.z,1);
+ furGuides(i.wp,i.n,furShade(furTexel(i.reference,i.uv).rgb,i.h),o.guides.normal,o.guides.diffuse,o.guides.specular);
+ return o;
+}
+// A second draw of the strands, where one covers at least half the pixel.
+FurGuides furStrandGuidePS(FurStrandOut i){
+ if(i.alpha<.5)discard;
+ FurGuides g;
+ furGuides(i.wp,i.n,furShade(furTexel(i.reference,i.uv).rgb*i.tint,i.t),g.normal,g.diffuse,g.specular);
+ return g;
+}
 )";
 
 struct FurDrawConstants {
@@ -947,14 +1025,14 @@ struct FurDrawConstants {
     float fog_color[4];
     float emissive[4];
     UINT strand_classes[8];
-    UINT depth_hull, cull_mode, reserved, order_base;
+    UINT depth_hull, cull_mode, rest_offset, order_base;
     UINT coat_classes[64];
 };
 static_assert(sizeof(FurDrawConstants) % 16 == 0, "FurDraw constant layout");
 
 enum FurProgram : unsigned { fur_shell_vs, fur_shell_ps, fur_fin_vs, fur_fin_ps, fur_count_cs, fur_strand_vs,
     fur_strand_ps, fur_shell_motion_ps, fur_fin_motion_ps, fur_strand_motion_ps, fur_order_cs, fur_hull_guide_ps,
-    fur_hair_strand_vs, fur_hair_build_cs, fur_program_count };
+    fur_hair_strand_vs, fur_hair_build_cs, fur_shell_guide_ps, fur_fin_guide_ps, fur_strand_guide_ps, fur_program_count };
 // The strand stage compiled per kind (FUR_HAIR_STRANDS: hair): one shader
 // with both paths was over the size gate with hair model v4 (furStrandVS).
 constexpr D3D_SHADER_MACRO kFurHairDefines[] = {{"FUR_HAIR_STRANDS", "1"}, {nullptr, nullptr}};
@@ -964,7 +1042,8 @@ constexpr FurEntry kFurEntries[fur_program_count] = {
     {"furStrandCountCS", "cs_5_0", nullptr}, {"furStrandVS", "vs_5_0", nullptr}, {"furStrandPS", "ps_5_0", nullptr},
     {"furShellMotionPS", "ps_5_0", nullptr}, {"furFinMotionPS", "ps_5_0", nullptr}, {"furStrandMotionPS", "ps_5_0", nullptr},
     {"furStrandOrderCS", "cs_5_0", nullptr}, {"furHullGuidePS", "ps_5_0", nullptr}, {"furStrandVS", "vs_5_0", kFurHairDefines},
-    {"hairBuildCS", "cs_5_0", nullptr}};
+    {"hairBuildCS", "cs_5_0", nullptr}, {"furShellGuidePS", "ps_5_0", nullptr}, {"furFinGuidePS", "ps_5_0", nullptr},
+    {"furStrandGuidePS", "ps_5_0", nullptr}};
 
 constexpr UINT kFurSegments = 4, kHairSegments = 6, kFurStrandSlots = 192, kHairStrandSlots = 256;
 
@@ -1521,6 +1600,7 @@ void Renderer::draw_fur_records() noexcept {
                         rt.RenderTargetWriteMask = k == 1 ? D3D11_COLOR_WRITE_ENABLE_RED | D3D11_COLOR_WRITE_ENABLE_GREEN
                                                           : D3D11_COLOR_WRITE_ENABLE_RED;
                     }
+                    desc->RenderTarget[3] = desc->RenderTarget[0];   // the ambient share, as the colour
                 }
                 D3D11_BUFFER_DESC constants{}; constants.ByteWidth = sizeof(FurDrawConstants); constants.Usage = D3D11_USAGE_DYNAMIC;
                 constants.BindFlags = D3D11_BIND_CONSTANT_BUFFER; constants.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
@@ -1602,6 +1682,12 @@ void Renderer::draw_fur_records() noexcept {
                     FurNodeGpu packed; std::memcpy(&packed, q, sizeof(packed));
                     fur.node_upload.push_back(packed);
                 }
+                // Then the rest pose, three rows a node (furNodeFrame).
+                if (!profile.rest.empty()) {
+                    const auto at = fur.node_upload.size();
+                    fur.node_upload.resize(at + profile.rest.size() * 3);
+                    std::memcpy(&fur.node_upload[at], profile.rest.data(), profile.rest.size() * sizeof(profile.rest[0]));
+                }
             }
             // Fur armour (a profile without a creature coat; its body records):
             // strands in the strand modes, on the atlas' strand-class texels.
@@ -1667,6 +1753,7 @@ void Renderer::draw_fur_records() noexcept {
             c.world_generation[0] = record.descriptor.world_generation_low; c.world_generation[1] = record.descriptor.world_generation_high;
             c.node_offset = fur.node_offsets[&profile]; c.node_base = record.fur_node_base;
             c.node_count = static_cast<UINT>(profile.nodes.size());
+            c.rest_offset = profile.rest.empty() ? 0u : c.node_offset + c.node_count + static_cast<UINT>((profile.hair_border.size() + 3) / 4);
             c.pose_base = command.instance.pose_node - record.fur_node_base;
             c.head_node = profile.head_node; c.tail_node = profile.tail_node;
             c.shells = item.armour ? 0u : item.strand ? (item.kind == 1 ? 1u : (std::max)(low ? 2u : 4u, shells / 3u)) : (std::max)(2u, shells);   // strands: undercoats; armour none
@@ -1738,7 +1825,7 @@ void Renderer::draw_fur_records() noexcept {
                 c.list_base = list_entries; c.args_offset = 16u * fur_strand_draws++;
                 list_entries += c.triangles;   // one slot per triangle: its strands and the strands before it
             } else if (item.strand) {
-                // A strand every seventh of the coat length (more at grazing angles).
+                // A strand every seventh of the coat length.
                 const float spacing = .17f * (std::max)(coat * length_scale, 1e-4f);
                 c.density = density_scale * strand_scale / (spacing * spacing);
                 c.width = .1f; c.segments = fur_segments; c.strands_per_triangle = kFurStrandSlots;
@@ -1822,26 +1909,43 @@ void Renderer::draw_fur_records() noexcept {
             // keeps the target its colour batches drew into. With a temporal
             // upscaler the object motion targets beside it, as on D3D11: the
             // motion variants, b11 and last frame's world vertices (t46).
+            // On a guide frame shells and fins also write the guide targets 5-7.
+            const bool guides = !interface12 && guide_frame_d3d12();
+            // Slot 3: the ambient share while AO runs (bind_world_targets_d3d12's rule).
+            D3D12Texture* const ambient = !interface12 && !hit_test_active_ && !scene_composited_ && ao12_.frame == native_frame_index_ ?
+                ao12_.ambient.get() : nullptr;
+            const auto bind_fur_targets = [&](bool with_guides) {
+                auto& up = upscale12_;
+                D3D12Texture* const targets[8]{world_d3d12_.get(), motion ? up.object_motion.get() : nullptr,
+                    motion ? up.object_depth.get() : nullptr, ambient, nullptr,
+                    up.guide_normal.get(), up.guide_diffuse.get(), up.guide_specular.get()};
+                if (with_guides) d3d12_->set_targets(targets, 8, world_d3d12_.get());
+                else if (motion || ambient) d3d12_->set_targets(targets, ambient ? 4 : 3, world_d3d12_.get());
+                else if (!interface12) d3d12_->set_target(world_d3d12_.get(), !hit_test_active_);   // the hit-test target: no world role
+            };
+            bind_fur_targets(guides && shells_and_fins);
             if (motion) {
                 auto& up = upscale12_;
-                D3D12Texture* const targets[3]{world_d3d12_.get(), up.object_motion.get(), up.object_depth.get()};
-                d3d12_->set_targets(targets, 3, world_d3d12_.get());
                 d3d12_->set_constants(11, up.motion_constants.data(), UINT(sizeof(up.motion_constants)));
                 d3d12_->set_resource(46, up.previous_world.get());
-            } else if (!interface12) d3d12_->set_target(world_d3d12_.get(), !hit_test_active_);   // the hit-test target: no world role
-            const ShaderProgram& shell_ps = programs[motion ? fur_shell_motion_ps : fur_shell_ps];
-            const ShaderProgram& fin_ps = programs[motion ? fur_fin_motion_ps : fur_fin_ps];
+            }
+            const bool coat_guides = guides && shells_and_fins;
+            const ShaderProgram& shell_ps = programs[coat_guides ? fur_shell_guide_ps : motion ? fur_shell_motion_ps : fur_shell_ps];
+            const ShaderProgram& fin_ps = programs[coat_guides ? fur_fin_guide_ps : motion ? fur_fin_motion_ps : fur_fin_ps];
             const ShaderProgram& strand_ps = programs[motion ? fur_strand_motion_ps : fur_strand_ps];
             d3d12_->set_sampler(9, world_texture_sampler(D3DTFN_LINEAR, D3DTFG_LINEAR, D3DTFP_LINEAR,
                 D3DTADDRESS_WRAP, D3DTADDRESS_WRAP, true, 1u << configured_integer(debug_overlay_.config(), "anisotropy", 3)).description);
             D3D12NativeState opaque;
             opaque.raster = fur_raster_desc(); opaque.depth = fur_depth_desc(true);
-            if (motion) opaque.custom_blend.custom = D3D12NativeState::kCustomBlendMotionTargets;
+            const UINT motion_blend = motion ? D3D12NativeState::kCustomBlendMotionTargets | D3D12NativeState::kCustomTarget3AsColor : 0u;
+            opaque.custom_blend.custom = motion_blend;
             D3D12NativeState blended = opaque;
             blended.depth = fur_depth_desc(false);
-            blended.custom_blend.custom = D3D12NativeState::kCustomBlendOver | (motion ? D3D12NativeState::kCustomBlendMotionTargets : 0u);
+            blended.custom_blend.custom = D3D12NativeState::kCustomBlendOver | motion_blend;
             blended.custom_blend.source = D3D11_BLEND_SRC_ALPHA; blended.custom_blend.destination = D3D11_BLEND_INV_SRC_ALPHA;
             blended.custom_blend.source_alpha = D3D11_BLEND_ZERO; blended.custom_blend.destination_alpha = D3D11_BLEND_ONE;
+            D3D12NativeState coat = opaque;
+            if (coat_guides) coat.custom_blend.custom |= D3D12NativeState::kCustomGuideTargetsOpaque;
             transition_profile_pass(shells_and_fins ? "fur_shells" : "fur_undercoat");
             for (const auto& item : items) {
                 if (!item.instances) continue;
@@ -1850,7 +1954,7 @@ void Renderer::draw_fur_records() noexcept {
                 d3d12_->set_resource(1, page);
                 d3d12_->set_resource(98, item.classes12);
                 d3d12_->set_constants(12, &item.c, sizeof(item.c));
-                if (!report12(d3d12_->draw_instanced(programs[fur_shell_vs], shell_ps, opaque, item.clipped ? &item.scissor : nullptr,
+                if (!report12(d3d12_->draw_instanced(programs[fur_shell_vs], shell_ps, coat, item.clipped ? &item.scissor : nullptr,
                         item.c.triangles * 3u, item.instances, false), "fur shells (draw failed)")) continue;
                 profiler_.add_draw(std::uint64_t(item.c.triangles) * item.instances, 1); profiler_.add_batch();
             }
@@ -1863,12 +1967,13 @@ void Renderer::draw_fur_records() noexcept {
                     d3d12_->set_resource(1, page);
                     d3d12_->set_resource(98, item.classes12);
                     d3d12_->set_constants(12, &item.c, sizeof(item.c));
-                    if (!report12(d3d12_->draw_instanced(programs[fur_fin_vs], fin_ps, opaque, item.clipped ? &item.scissor : nullptr, 18u, item.c.triangles, false),
+                    if (!report12(d3d12_->draw_instanced(programs[fur_fin_vs], fin_ps, coat, item.clipped ? &item.scissor : nullptr, 18u, item.c.triangles, false),
                             "fur fins (draw failed)")) continue;
                     profiler_.add_draw(std::uint64_t(item.c.triangles) * 6u, 1); profiler_.add_batch();
                 }
             }
             if (strands) {
+                if (coat_guides) bind_fur_targets(false);
                 transition_profile_pass("fur_strands");
                 for (UINT kind = 0; kind < 2; ++kind)
                     for (const auto& item : items) {
@@ -1892,10 +1997,27 @@ void Renderer::draw_fur_records() noexcept {
                 hull_state.custom_blend.write_mask = 0;
                 // rt_ray_reconstruction: the hull writes the hair's guides
                 // (furHullGuidePS), the colour and motion targets masked.
-                const bool hull_guides = !interface12 && guide_frame_d3d12();
+                const bool hull_guides = guides;
                 D3D12NativeState guide_state = hull_state;
                 guide_state.custom_blend.custom |= D3D12NativeState::kCustomGuideTargetsOpaque;
                 if (hull_guides) bind_world_targets_d3d12(world_history_bound12_, false, true);
+                // Fur armour: the guides from its strands (depth tested, not
+                // written), so only the fur trim takes them.
+                D3D12NativeState strand_guide_state = guide_state;
+                strand_guide_state.depth = blended.depth;
+                if (guides) for (const auto& item : items) {
+                    if (item.kind != 0 || !item.c.strands_per_triangle) continue;
+                    const D3D12Buffer* page = page12(item);
+                    if (!page) continue;
+                    d3d12_->set_resource(1, page);
+                    d3d12_->set_resource(98, item.classes12);
+                    d3d12_->set_constants(12, &item.c, sizeof(item.c));
+                    if (!report12(d3d12_->draw_indirect(programs[fur_strand_vs], programs[fur_strand_guide_ps], strand_guide_state,
+                            item.clipped ? &item.scissor : nullptr, *fur.args12, item.c.args_offset, nullptr, nullptr, true),
+                            "fur strand guides (draw failed)")) continue;
+                    d3d12_->count("fur armour strands with their Ray Reconstruction guides");
+                    profiler_.add_draw(std::uint64_t(item.c.triangles), 1); profiler_.add_batch();
+                }
                 for (const auto& item : items) {
                     if (item.kind != 1 || !item.c.strands_per_triangle) continue;
                     const D3D12Buffer* page = page12(item);
@@ -2075,13 +2197,17 @@ void Renderer::draw_fur_records() noexcept {
 
         // With DLSS the opaque layers and the denser strand pixels also write
         // the object motion targets (scene_composite.h cameraMotionPS).
+        // The ambient share beside them (slot 3) while AO runs, as world batches.
+        const bool write_ambient = ao_ambient_rtv_ && !scene_composited_ && rtv_.Get() == scene_composite_.target();
+        ao_ambient_written_ |= write_ambient;
+        ID3D11RenderTargetView* const fur_targets[4]{rtv_.Get(), motion ? scene_composite_.object_motion_target() : nullptr,
+            motion ? scene_composite_.object_depth_target() : nullptr, write_ambient ? ao_ambient_rtv_.Get() : nullptr};
+        context_->OMSetRenderTargets(4, fur_targets, dsv_.Get());
         if (motion) {
-            ID3D11RenderTargetView* targets[3]{rtv_.Get(), scene_composite_.object_motion_target(), scene_composite_.object_depth_target()};
-            context_->OMSetRenderTargets(3, targets, dsv_.Get());
             context_->VSSetShaderResources(46, 1, dlss_previous_world_srv_.GetAddressOf());
             context_->VSSetConstantBuffers(11, 1, dlss_motion_constants_.GetAddressOf());
             context_->PSSetConstantBuffers(11, 1, dlss_motion_constants_.GetAddressOf());
-        } else context_->OMSetRenderTargets(1, rtv_.GetAddressOf(), dsv_.Get());
+        }
         context_->IASetInputLayout(nullptr); context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         context_->RSSetState(fur.raster.Get());
         context_->VSSetShaderResources(15, 1, native_world_state_srv_.GetAddressOf());
@@ -2177,8 +2303,8 @@ void Renderer::draw_fur_records() noexcept {
         if (motion) {
             context_->VSSetShaderResources(46, 1, &none);
             context_->VSSetConstantBuffers(11, 1, &no_buffer); context_->PSSetConstantBuffers(11, 1, &no_buffer);
-            context_->OMSetRenderTargets(1, rtv_.GetAddressOf(), dsv_.Get());
         }
+        if (motion || write_ambient) context_->OMSetRenderTargets(1, rtv_.GetAddressOf(), dsv_.Get());
         ID3D11SamplerState* no_sampler = nullptr; context_->PSSetSamplers(9, 1, &no_sampler);
         context_->OMSetBlendState(old_blend.Get(), old_factor, old_mask);
         context_->OMSetDepthStencilState(old_depth.Get(), old_stencil);

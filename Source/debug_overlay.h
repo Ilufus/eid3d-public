@@ -352,6 +352,8 @@ public:
     bool consume_capture_request() noexcept;
     bool consume_display_apply(DisplaySettings& settings) noexcept;
     void finish_display_apply(const DisplaySettings& settings, HRESULT result, const char* message) noexcept;
+    // The display settings in effect (started with or last applied), not the pending choice.
+    DisplaySettings applied_display() const noexcept;
     // Ctrl+F11 or the overlay button: freeze/unfreeze the culling camera.
     bool consume_cull_freeze_toggle() noexcept;
     DebugOverlayMode mode() const noexcept { return config_.overlay_mode(); }
@@ -440,6 +442,8 @@ private:
 void debug_overlay_set_running_renderer(const char* text, bool core) noexcept;
 // The Direct3D 12 backend draws this session (the options that need it unlock).
 void debug_overlay_set_running_d3d12(bool running) noexcept;
+// The world's render size and the output size in effect, shown under Resolution.
+void debug_overlay_set_world_size(unsigned width, unsigned height, unsigned output_width, unsigned output_height) noexcept;
 // Core mode, host: the game process's address space in use and its largest
 // free block (MB; 0: not sampled), sent through the control block. The F10
 // memory line reads the latest values.

@@ -40,7 +40,7 @@ SHARED_OBJS = $(O)\owned_resource_store.obj $(O)\owned_asset_loader.obj $(O)\own
 # (renderer_game.cpp) and the game-free files it links against. Its calls into
 # x86-only code are answered by Host\host_bridge.cpp; Host\core_host.cpp holds
 # the host halves and creates the idle Renderer on the host device.
-CORE_OBJS = $(O)\renderer.obj $(O)\error_report.obj $(O)\renderer_ambient_occlusion.obj $(O)\renderer_ambient_particles.obj $(O)\renderer_fire_burn.obj \
+CORE_OBJS = $(O)\renderer.obj $(O)\error_report.obj $(O)\renderer_ambient_occlusion.obj $(O)\renderer_ambient_particles.obj $(O)\renderer_fire_burn.obj $(O)\renderer_landscape_keep.obj \
  $(O)\renderer_critters.obj $(O)\renderer_fur.obj $(O)\renderer_device.obj $(O)\renderer_diagnostics.obj $(O)\renderer_flush.obj \
  $(O)\renderer_fog.obj $(O)\renderer_frame.obj $(O)\renderer_ground_cover.obj $(O)\renderer_impostors.obj \
  $(O)\renderer_liquid.obj $(O)\renderer_load_progress.obj $(O)\renderer_native_queue.obj \
